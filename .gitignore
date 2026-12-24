@@ -1,0 +1,19 @@
+# Built add-on
+dist/
+
+# Never commit game files or anything made from them
+livery_library/
+*.blend
+*.blend1
+*.rpf
+*.ytd
+*.ydr
+*.yft
+
+# Python, editors and OS
+__pycache__/
+*.pyc
+.vscode/
+Thumbs.db
+desktop.ini
+.DS_Store

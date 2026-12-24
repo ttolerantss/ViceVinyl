@@ -1,0 +1,124 @@
+![ViceVinyl](images/header.webp)
+
+# ViceVinyl
+
+A Blender add-on for making GTA VI vehicle liveries. Place your own decals on the car with the mouse, or use one image as a full wrap, then export everything with the positions written as the game's own values.
+
+It works with any GTA VI vehicle, not only police and fire. **No game files are included.** You need to bring your own vehicle model.
+
+Status: early version. It can build a mod folder for the game. The method works in the game, but a complete livery has not been tried yet (see Limits).
+
+## Install
+
+1. Blender 5.1 or newer.
+2. Edit > Preferences > Get Extensions > the arrow at the top right > **Install from Disk**, and pick the `vice_vinyl` zip.
+3. In the 3D view press **N** and open the **ViceVinyl** tab.
+
+## Prepare a vehicle
+
+Do this once per car, then save the file. Getting the model out of the game and into Blender is up to you. The import must keep these, because the decals depend on them:
+
+| What | Where the game keeps it |
+|---|---|
+| Decal map | third UV map of the mesh |
+| Panel numbers, paint | second vertex colour, alpha |
+| Panel numbers, glass | first vertex colour, red |
+
+The car must be real size, stand upright, and face +Y.
+
+1. Select the car's body and window meshes.
+2. Open **Prepare a vehicle** and press **Look at the selected meshes**.
+3. Mark the bodywork material as **Paint** and the windows as **Glass**. Leave the rest alone. The add-on guesses from the names, so check it.
+4. Press **Prepare vehicle**. It lists the panels it found and says what is wrong if something is missing. Your materials keep their look; decals are laid on top.
+
+**No panel numbers in your import?** Turn off "Read panel numbers", prepare, then set them by hand: select faces in Edit Mode, choose a panel, press **Set panel**. Decals only show on panels they are allowed on, so this step matters.
+
+**No decal map?** Then the import dropped it, and decals cannot be placed the way the game does it. Try another import setting.
+
+## Place decals
+
+- **Add my own image**: PNG with transparency. You can also drop a PNG on the car. Game sizes are 256 to 2048 pixels, powers of two; 2 to 4 times larger is fine for previews.
+- **Place with the mouse**: point at the car. Wheel changes size, Ctrl + wheel turns, F mirrors, click keeps, Esc cancels. The image always starts upright for somebody looking at that side.
+- **Arrows and turn buttons**: small steps, in centimetres and degrees, along the car.
+- **Copy to other side**: *Keep readable* for text and badges, *Mirror* for stripes. The copy goes to the matching panels.
+- **List**: the top line is drawn on top. The eye hides a decal. Double-click to rename.
+- **Where it may show**: the panels a decal may cover. A decal never shows on other panels, even if it is bigger. The game never mixes glass and bodywork in one decal, so use two for that.
+- **Swap the image**: another PNG in the same place, in every decal that uses it if you like.
+- **Watch the image files**: save in Photoshop or Illustrator and the car updates.
+- **Three-colour mask**: for images drawn in pure red, green and blue. Each area gets the colour you choose, so one image can serve many liveries.
+
+Every decal is drawn from its own pixels, so a small badge stays sharp.
+
+## Full wraps
+
+**Save paint template** writes the car's decal sheet with every panel outlined and numbered. The numbers read upright on the car, so you can see which way each panel faces. Paint on a layer above it, hide the template, save a square PNG, and use **Add a full wrap**. Decals go on top of it.
+
+## Save and export
+
+- **Save / Open**: a small project file with the images in a folder beside it.
+- **Flat sheet**: all decals in one PNG, 2048 to 8192.
+- **Export images and values**: a folder with
+  - `textures/`: every image used
+  - `game_values.json`: for each decal, bottom layer first: `UVSet`, `ScaleX/Y`, `TranslationX/Y`, `Rotation`, `Indices` (panels), layer numbers, mask and reflective colours
+  - `flat_sheet.png`
+
+`game_values.json` can be opened again with **Open**.
+
+Good to know: scale is inverse (20 is one twentieth of the sheet), a negative scale is a flip, and the game stores these numbers in half precision. The add-on uses the same precision, so the preview is what the numbers say.
+
+## Build for the game
+
+This puts your decals in place of one of the game's own liveries. No game file is changed: a mod loader hands the game your files instead. Use it in story mode only.
+
+You need the vehicle's `livery_library` folder (see Game decals) and one of these loaders:
+
+- **VISE**: `vise-vfs.asi` and `vise-textures.asi` in your launcher's plugins folder. Small files. Start with this one.
+- **vicerpf mod loader**: `vicerpf_mods.dll`. ViceVinyl then copies whole texture stores, about 850 MB each. Do not use both loaders together.
+
+1. **Game folder**: pick the folder with `data.rpf` in it. It is only read.
+2. **Build for the game**. It already picks the livery that suits your decals best. Choose another under **Replace** if you like; the box below says if it fits.
+3. Follow the `READ ME.txt` in the new folder: what to copy where, how to check the log, how to undo it.
+4. VISE only: pick your **Launcher folder** (the one with `plugins` in it), then press **Copy texture files for VISE**.
+
+Why step 4: VISE's image loader only works if it finds the game's texture files at `data\ttdb` in the launcher folder, or in a folder called `game` next to it. If your game is anywhere else, it switches itself off: decals move, but your images do not show. The button copies only the files your liveries change, about 200 to 900 MB each. It shows the list first, only reads the game folder, and never writes over a file. After a game update, delete the old copies and press it again.
+
+What to know:
+
+- **Slots.** Every game livery has a fixed number of decals, 3 to 14 on the first car this was made for. You can use fewer; the rest is moved off the car. You cannot use more.
+- **Images.** Each slot keeps its image size, from 256 x 32 to 1024 x 1024 or 2048 x 256. Your image is resized to that, and its shape on the car stays right. Two slots often share one image, which suits left and right.
+- **Colours.** Many slots only mix three fixed colours. ViceVinyl finds the nearest mix, warns when it is a little off, and refuses when it is far off.
+- **Shared slots.** Some images and positions are used by other liveries or other vehicles, and those change too. The box names them. Pick a livery that shares nothing if you can.
+- **Two liveries at once.** All positions are in one file. When you build the second livery, choose the first one's `sticker_layout_presets.zmt` under **Add to**.
+- **Full wraps** go into a normal slot, at most 1024 pixels for the whole car, so they look soft. Large shapes work, small text does not.
+
+## Game decals (optional)
+
+If a folder called `livery_library` sits next to the .blend, the tab also offers the game's own decals and liveries as starting points. The add-on does not come with one. The layout of that folder is described by `library.py`.
+
+## Limits
+
+- Confirmed in the game (VODKA with VISE, December 2026): one moved decal and one replaced image. A complete livery and the vicerpf loader have not been tried in the game. Those files are checked by reading them back and repainting the car from them.
+- It replaces a game livery. Adding a new one next to them is not possible yet, because the list of liveries sits in an archive that would have to be rebuilt and its signature check turned off.
+- Made for version 1.0.2.1 of the Xbox build. After a game update, build again.
+- `Location`, `SizeCategory` and `AspectRatio` are not understood. New decals get the values most game decals of that shape have.
+- Opacity does not exist in the game's records. On export it is put into the image.
+- Reflective values are saved but not shown, and **Build for the game** cannot change them: a slot keeps the game's own.
+- Panel names are for cars. Trucks, boats, bikes and aircraft reuse numbers for other parts.
+- On a few vehicles both sides share one spot on the sheet. Decals and the game values handle that; the flat sheet and the paint template cannot.
+
+## Tests
+
+Background Blender, with a vehicle file of your own that has a `livery_library` beside it. They write a file called `saved_test.blend` next to it:
+
+```
+blender -b --factory-startup car.blend -P tests/test_controls.py -- output_folder
+blender -b --factory-startup car.blend -P tests/test_prepare.py
+blender -b --factory-startup car.blend -P tests/test_build.py -- output_folder game_folder game|own|wrap|store|copy
+blender -b --factory-startup -P tests/test_game.py -- game_folder livery_library output_folder places|read|encode|store
+```
+
+## Credits
+
+The game file code is built on [vicerpf](https://github.com/0x000NULL/vicerpf) by Ethan Aldrich and [VISE](https://github.com/letilav0/VISE) by letilav0, with [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler, [forge9](https://github.com/nineforge0/forge9) by nineforge0 and Mesa's addrlib by AMD behind them. What came from where, and the licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+ViceVinyl is GPL-3.0-or-later, see [LICENSE](LICENSE). ViceVinyl is a fan project and is not connected to Rockstar Games or Take-Two Interactive.

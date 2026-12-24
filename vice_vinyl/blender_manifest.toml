@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+id = "vice_vinyl"
+version = "0.3.0"
+name = "ViceVinyl"
+tagline = "Place decals on GTA VI vehicles and export the livery"
+maintainer = "ViceVinyl contributors"
+type = "add-on"
+tags = ["Material", "3D View", "Import-Export"]
+blender_version_min = "5.1.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Read decal images and game files, save projects and liveries"
