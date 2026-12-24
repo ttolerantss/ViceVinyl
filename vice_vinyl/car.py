@@ -25,7 +25,9 @@ def objects():
 
 class Car:
     def __init__(self, obs):
-        P, pan, N, uv = [], [], [], {k: [] for k in UVMAP}
+        P, pan, N, mat, uv, names = [], [], [], [], {k: [] for k in UVMAP}, {}
+        self.names, obj, poly = [o.name for o in obs], [], []
+        self._area, self._idx, self._piece, self._gap, self._near = {}, {}, None, None, {}
         for o in obs:
             me = o.data
             me.calc_loop_triangles()
@@ -36,6 +38,11 @@ class Car:
             me.loop_triangles.foreach_get('material_index', mi)
             ok = np.array([paintable(m) for m in me.materials] or [False])[mi]
             vi, li = vi.reshape(-1, 3)[ok], li.reshape(-1, 3)[ok]
+            at = np.empty(n, np.int32)
+            me.loop_triangles.foreach_get('polygon_index', at)
+            poly.append(at[ok])
+            obj.append(np.full(len(vi), len(obj)))
+            mat.append(np.array([names.setdefault(m.name if m else '', len(names)) for m in me.materials] or [0])[mi[ok]])
             co = np.empty(len(me.vertices) * 3, np.float32)
             me.vertices.foreach_get('co', co)
             M = np.array(o.matrix_world)
@@ -65,16 +72,19 @@ class Car:
         self.P = np.concatenate(P).astype(np.float64)
         self.N = np.concatenate(N)
         self.N /= np.maximum(np.linalg.norm(self.N, axis=1, keepdims=True), 1e-9)
+        self.mat, self.obj, self.poly = np.concatenate(mat), np.concatenate(obj), np.concatenate(poly)
         p = np.concatenate(pan)
         self.glass = (p >= 221) & (p <= 236)
         self.panel = np.where(self.glass, p - 128, p)
         self.uv = {k: np.concatenate(v).astype(np.float64) for k, v in uv.items()}
         self.C = self.P.mean(1)
+        self.reach = np.linalg.norm(self.P - self.C[:, None], axis=2).max(1)
         self.area = np.linalg.norm(np.cross(self.P[:, 1] - self.P[:, 0], self.P[:, 2] - self.P[:, 0]), axis=1) / 2
         self.ymid = (self.P[..., 1].min() + self.P[..., 1].max()) / 2
         self.ids = frozenset(int(i) for i in np.unique(self.panel))
         mid = (self.P.min((0, 1)) + self.P.max((0, 1))) / 2
         self.out = ((self.C - mid) * self.N).sum(1) > 0         # faces outwards; the game has inner layers too
+        self.usable = (self._uv_area(3) > 1e-10) & (self.panel != 63) & (self.panel < 128)       # where a decal can show at all
         self.tree = BVHTree.FromPolygons(self.P.reshape(-1, 3).tolist(), np.arange(len(self.P) * 3).reshape(-1, 3).tolist(), epsilon=0)
 
     # -- one spot
@@ -97,39 +107,69 @@ class Car:
         return abs(e[0] * f[1] - e[1] * f[0]) > 1e-10 and q.min() > -.02 and q.max() < 1.02
 
     def ray(self, origin, direction, uvset=3):
-        """First spot along the ray that has a place on the decal map -> (triangle, point) or None."""
+        """First spot along the ray that can carry a decal (so it looks through handles and light bars) -> (triangle, point) or None."""
         o, d = Vector(origin), Vector(direction).normalized()
         for _ in range(24):
             hit, _n, t, _d = self.tree.ray_cast(o, d)
             if t is None:
                 return None
-            if self.N[t] @ np.array(d) < 0 and self.on_map(t, uvset):
+            if self.N[t] @ np.array(d) < 0 and self.panel[t] != 63 and self.panel[t] < 128 and self.on_map(t, uvset):
                 return t, np.array(hit)
             o = hit + d * 1e-4
         return None
 
-    def frame(self, t, uvset):
-        """Upright directions at a triangle, seen from outside: (right, up) as metres->map 2-vectors."""
-        n = self.N[t]
+    def patch(self, t, uvset):
+        """The surface around a triangle: (average normal, map->metres 3x2). One triangle alone can lie in a groove."""
+        key = t, uvset
+        if key not in self._near:
+            if len(self._near) > 5000:
+                self._near.clear()
+            i, _q = self._map(uvset)
+            i = i[(np.abs(self.C[i] - self.C[t]) < .12).all(1)]
+            i = i[(self.panel[i] == self.panel[t]) & (self.N[i] @ self.N[t] > .5)]
+            n, E = self.N[t], None
+            if len(i) > 5:
+                w = np.sqrt(self.area[i])[:, None]
+                uv = self.uv[uvset][i].mean(1)
+                A = np.concatenate([uv - uv.mean(0), np.ones((len(i), 1))], 1)
+                S, _r, rank, _s = np.linalg.lstsq(A * w, self.C[i] * w, rcond=None)
+                if rank == 3 and np.linalg.norm(A @ S - self.C[i], axis=1).mean() < .02:
+                    E = S[:2].T
+                    n = (self.N[i] * self.area[i][:, None]).sum(0)
+                    n = n / np.linalg.norm(n)
+            if E is None:
+                e = np.stack([self.P[t][1] - self.P[t][0], self.P[t][2] - self.P[t][0]], 1)
+                q = self.uv[uvset][t]
+                E = e @ np.linalg.pinv(np.stack([q[1] - q[0], q[2] - q[0]], 1))
+            self._near[key] = n, E
+        return self._near[key]
+
+    def axes(self, t, uvset=3):
+        """Upright directions on the car at a triangle, seen from outside: (right, up)."""
+        n = self.patch(t, uvset)[0]
         if abs(n[2]) > .75:         # bonnet, roof, boot: read from the nearer end of the car
             up = np.array([0, -1., 0]) if self.C[t][1] > self.ymid else np.array([0, 1., 0])
         else:
             up = np.array([0, 0, 1.])
         up = up - n * (up @ n)
         up /= np.linalg.norm(up)
-        right = np.cross(up, n)
-        E = np.stack([self.P[t][1] - self.P[t][0], self.P[t][2] - self.P[t][0]], 1)
-        D = np.stack([self.uv[uvset][t][1] - self.uv[uvset][t][0], self.uv[uvset][t][2] - self.uv[uvset][t][0]], 1)
-        pin = D @ np.linalg.pinv(E)
+        return np.cross(up, n), up
+
+    def frame(self, t, uvset):
+        """The same two directions on the decal map: metres->map 2-vectors."""
+        right, up = self.axes(t, uvset)
+        pin = np.linalg.pinv(self.patch(t, uvset)[1])
         return pin @ right, pin @ up
 
     def at(self, decal_m, uvset, panels):
         """Triangle under the middle of a decal (or the closest one it may cover)."""
-        k = self.allowed(panels, uvset)
-        if not k.any():
+        idx, q = self._map(uvset)
+        if panels is not None:
+            k = np.isin(self.panel[idx], list(panels))
+            idx, q = idx[k], q[k]
+        if not len(idx):
             return None
-        idx = np.flatnonzero(k)
-        q = self.uv[uvset][idx]
+        q = q[:, :3]
         c = np.array(decal_m[4:6])
         e, f, g = q[:, 1] - q[:, 0], q[:, 2] - q[:, 0], c - q[:, 0]
         d = e[:, 0] * f[:, 1] - e[:, 1] * f[:, 0]
@@ -155,6 +195,11 @@ class Car:
         return k
 
     def _uv_area(self, uvset):
+        if uvset not in self._area:
+            self._area[uvset] = self._flat_area(uvset)
+        return self._area[uvset]
+
+    def _flat_area(self, uvset):
         q = self.uv[uvset]
         e, f = q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]
         a = np.abs(e[:, 0] * f[:, 1] - e[:, 1] * f[:, 0])
@@ -163,14 +208,81 @@ class Car:
 
     def under(self, m, uvset, panels=None, glass=None, near=None):
         """Triangles whose middle or a corner lies under the decal."""
-        q = np.concatenate([self.uv[uvset], self.uv[uvset].mean(1, keepdims=True)], 1)
+        i, q = self._map(uvset)
         a, b = core.to_image(m, q[..., 0], q[..., 1])
-        k = ((a > 0) & (a < 1) & (b > 0) & (b < 1)).any(1) & self.allowed(panels, uvset)
+        k = ((a > 0) & (a < 1) & (b > 0) & (b < 1)).any(1)
+        i = i[k]
+        k = np.ones(len(i), bool)
+        if panels is not None:
+            k &= np.isin(self.panel[i], list(panels))
         if glass is not None:
-            k &= self.glass == glass
+            k &= self.glass[i] == glass
         if near is not None:
-            k &= np.linalg.norm(self.C - near[0], axis=1) < near[1]
-        return np.flatnonzero(k)
+            k &= np.linalg.norm(self.C[i] - near[0], axis=1) < near[1]
+        return i[k]
+
+    def _map(self, uvset):
+        """Triangles with a place on the map, and their corners and middle there."""
+        if uvset not in self._idx:
+            i = np.flatnonzero(self._uv_area(uvset) > 1e-10)
+            q = self.uv[uvset][i]
+            self._idx[uvset] = i, np.concatenate([q, q.mean(1, keepdims=True)], 1)
+        return self._idx[uvset]
+
+    # -- areas
+    def raster(self, tris, uvset, n, most=3_000_000):
+        """Pixels of an n x n sheet covered by these triangles -> chunks of (triangle, y, x, corner weights)."""
+        tris = np.asarray(tris)
+        if not len(tris):
+            return
+        q = self.uv[uvset][tris] * n - .5
+        lo = np.maximum(np.ceil(q.min(1) - 1e-6).astype(np.int64), 0)
+        hi = np.minimum(np.floor(q.max(1) + 1e-6).astype(np.int64), n - 1)
+        size = np.maximum(hi - lo + 1, 0)
+        num = size[:, 0] * size[:, 1]
+        keep = num > 0
+        tris, q, lo, size, num = tris[keep], q[keep], lo[keep], size[keep], num[keep]
+        cut = np.cumsum(num) // most
+        for c in np.unique(cut):
+            s = np.flatnonzero(cut == c)
+            r = np.repeat(s, num[s])
+            at = np.arange(len(r)) - np.repeat(np.cumsum(num[s]) - num[s], num[s])
+            x, y = lo[r, 0] + at % size[r, 0], lo[r, 1] + at // size[r, 0]
+            e, f = q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]
+            d = e[:, 0] * f[:, 1] - e[:, 1] * f[:, 0]
+            d = np.where(np.abs(d) < 1e-12, 1e-12, d)
+            gx, gy = x - q[r, 0, 0], y - q[r, 0, 1]
+            w1, w2 = (gx * f[r, 1] - gy * f[r, 0]) / d[r], (e[r, 0] * gy - e[r, 1] * gx) / d[r]
+            k = (w1 >= -1e-9) & (w2 >= -1e-9) & (w1 + w2 <= 1 + 1e-9)
+            w1, w2 = w1[k], w2[k]
+            yield tris[r[k]], y[k], x[k], np.stack([1 - w1 - w2, w1, w2], 1)
+
+    def gaps(self, n):
+        """Parts of the sheet no bodywork uses."""
+        if self._gap is None or self._gap.shape[0] != n:
+            g = np.ones((n, n), bool)
+            for _t, y, x, _w in self.raster(np.flatnonzero(self.usable), 3, n):
+                g[y, x] = False
+            self._gap = g
+        return self._gap
+
+    def pieces(self):
+        """A number per triangle: connected faces of one panel and one material are one piece."""
+        if self._piece is None:
+            q = np.round(self.P.reshape(-1, 3) / 2e-4).astype(np.int64)
+            _, key = np.unique(np.stack([self.panel, self.mat, self.glass], 1), axis=0, return_inverse=True)
+            _, v = np.unique(np.concatenate([q, np.repeat(key.ravel(), 3)[:, None]], 1), axis=0, return_inverse=True)
+            v = v.reshape(-1, 3)
+            lab = np.arange(v.max() + 1)
+            while True:
+                new = lab.copy()
+                np.minimum.at(new, v.ravel(), np.repeat(lab[v].min(1), 3))
+                new = new[new]
+                if (new == lab).all():
+                    break
+                lab = new
+            self._piece = lab[v[:, 0]]
+        return self._piece
 
     def panels_under(self, m, uvset, glass, near=None):
         t = self.under(m, uvset, None, glass, near)
@@ -320,12 +432,9 @@ def panel_maps(c, uvset, n=2048):
     """Fallback when no library is present: draw the panels of the visible car into bit maps."""
     out = {}
     ok = np.flatnonzero(c.allowed(None, uvset))
-    for t in ok:
-        q = c.uv[uvset][t] * n
-        x0, y0 = np.maximum(np.floor(q.min(0)).astype(int), 0)
-        x1, y1 = np.minimum(np.ceil(q.max(0)).astype(int) + 1, n)
-        X, Y = np.meshgrid(np.arange(x0, x1) + .5, np.arange(y0, y1) + .5)
-        s = [(q[(k + 1) % 3, 0] - q[k, 0]) * (Y - q[k, 1]) - (q[(k + 1) % 3, 1] - q[k, 1]) * (X - q[k, 0]) for k in range(3)]
-        m = ((s[0] >= 0) & (s[1] >= 0) & (s[2] >= 0)) | ((s[0] <= 0) & (s[1] <= 0) & (s[2] <= 0))
-        out.setdefault(int(c.panel[t]), np.zeros((n, n), bool))[y0:y1, x0:x1] |= m
+    for t, y, x, _w in c.raster(ok, uvset, n):
+        p = c.panel[t]
+        for i in np.unique(p):
+            k = p == i
+            out.setdefault(int(i), np.zeros((n, n), bool))[y[k], x[k]] = True
     return {k: np.packbits(v, axis=-1) for k, v in out.items()}

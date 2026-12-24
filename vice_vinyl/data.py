@@ -3,7 +3,7 @@ import json
 import os
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
-from . import car, core, library, nodes
+from . import car, core, library, masks, nodes, overlay
 
 _hold = [0]
 
@@ -26,8 +26,10 @@ def redraw(scene=None):
     if _hold[0]:
         return
     scene = scene or bpy.context.scene
-    nodes.rebuild(stack(scene))
+    nodes.rebuild(stack(scene), masks.draw(scene))
+    masks.show(scene)
     nodes.switch(scene.livery.on)
+    overlay.redraw_views()
 
 
 def _slot(d):
@@ -51,6 +53,16 @@ def _gate(self, c):
 def _all(self, c):
     if not _hold[0]:
         redraw(self.id_data)
+
+
+def _masks(self, c):
+    if not _hold[0]:
+        redraw(self.id_data)
+
+
+def _show(self, c):
+    if not _hold[0]:
+        masks.show(self.id_data)
 
 
 def _get_w(self): return 100 / max(abs(self.sx), 1e-6)
@@ -89,6 +101,13 @@ F = FloatProperty
 RGB = dict(subtype='COLOR_GAMMA', size=3, min=0, max=1)
 
 
+class LV_Mask(bpy.types.PropertyGroup):
+    uid: IntProperty()
+    on: BoolProperty(name='Use', default=True, update=_masks)
+    invert: BoolProperty(name='Swap', description='Decals show only inside the mask, not outside it', update=_masks)
+    bits: StringProperty(update=_masks)
+
+
 class LV_Decal(bpy.types.PropertyGroup):
     image: PointerProperty(type=bpy.types.Image)
     visible: BoolProperty(name='Show', default=True, update=_numbers)
@@ -113,6 +132,7 @@ class LV_Decal(bpy.types.PropertyGroup):
     retro_r: F(name='Red', min=0, max=1, description='How reflective the red areas (or red in the image) are')
     retro_g: F(name='Green', min=0, max=1, description='How reflective the green areas (or green in the image) are')
     retro_b: F(name='Blue', min=0, max=1, description='How reflective the blue areas (or blue in the image) are')
+    free: StringProperty(description='Numbers of the masks this decal ignores', update=_numbers)
     record: StringProperty(description='The game record this came from, as JSON')
 
     def panel_list(self):
@@ -121,6 +141,17 @@ class LV_Decal(bpy.types.PropertyGroup):
     def set_panels(self, ids):
         self.all_body = False
         self.panels = ','.join(str(i) for i in dict.fromkeys(ids))
+
+    def uses(self, uid):
+        return str(uid) not in self.free.split(',')
+
+    def use_mask(self, uid, on):
+        if on != self.uses(uid):
+            self.free = ','.join([x for x in self.free.split(',') if x and x != str(uid)] + ([] if on else [str(uid)]))
+
+    def masks_on(self):
+        """Places in the mask list of the masks that cut this decal."""
+        return [i for i, m in enumerate(self.id_data.livery.masks[:masks.MOST]) if m.on and self.uses(m.uid)]
 
     def matrix(self):
         return core.matrix(self.sx or 1e-3, self.sy or 1e-3, self.tx, self.ty, self.rot)
@@ -131,7 +162,7 @@ class LV_Decal(bpy.types.PropertyGroup):
         _numbers(self, None)
 
 
-COPY = ('name', 'image', 'visible', 'lock', 'sx', 'sy', 'tx', 'ty', 'rot', 'opacity', 'panels', 'all_body', 'uvset', 'tint', 'col_r', 'col_g', 'col_b', 'retro_r', 'retro_g', 'retro_b', 'record')
+COPY = ('name', 'image', 'visible', 'lock', 'sx', 'sy', 'tx', 'ty', 'rot', 'opacity', 'panels', 'all_body', 'uvset', 'tint', 'col_r', 'col_g', 'col_b', 'retro_r', 'retro_g', 'retro_b', 'free', 'record')
 
 
 def copy(a, b):
@@ -151,15 +182,22 @@ class LV_Livery(bpy.types.PropertyGroup):
     index: IntProperty()
     on: BoolProperty(name='Show my decals', description='On: the car wears the decals listed here. Off: the baked livery sheets', update=_on)
     fit: BoolProperty(name='Also fit its paint and parts', default=True)
-    auto_panels: BoolProperty(name='Choose panels while placing', default=True, description='Let the decal cover whatever panels are under it when it is placed with the mouse')
+    show_box: BoolProperty(name='Box on the car', default=True, description='Draw a box around the selected decal that you can drag, turn and resize', update=lambda s, c: overlay.redraw_views())
+    auto_panels: BoolProperty(name='Choose panels while moving', default=True, description='Let the decal cover whatever panels are under it when you drag it. Panels you picked by hand are kept')
+    masks: CollectionProperty(type=LV_Mask)
+    mask_index: IntProperty(update=_show)
+    show_mask: BoolProperty(name='Show in red', description='Show the selected mask on the car. Turn it off before you render', update=_show)
+    mask_both: BoolProperty(name='Both sides of the car', default=True, description='Do the same on the other side of the car')
+    mask_size: F(name='Brush, cm', default=6, min=.3, max=100, precision=1, description='Width of the brush on the car')
     auto_reload: BoolProperty(name='Watch the image files', default=True, description='When you save an image in Photoshop or Illustrator, update it here')
     step: F(name='Step', default=1, min=.05, soft_max=20, description='Centimetres per click')
     turn: F(name='Turn', default=1, min=.1, soft_max=90, description='Degrees per click')
     start: EnumProperty(name='Game livery', items=library.livery_items)
     lib_from: EnumProperty(name='Show', items=library.filter_items, update=library.refilter)
     lib_search: StringProperty(name='Search', options={'TEXTEDIT_UPDATE'}, update=library.refilter)
-    lib_pick: EnumProperty(name='Game decal', items=library.sticker_items)
-    lib_use: EnumProperty(name='Position', items=library.use_items, description='Every spot where the game uses this decal')
+    lib_kind: EnumProperty(name='Kind', items=library.KINDS, update=library.refilter)
+    lib_page: IntProperty()
+    lib_spot: EnumProperty(name='Put it', items=[('VIEW', "Where I'm looking", 'In the middle of the view'), ('GAME', "The game's spot", 'Where the game itself puts it')])
     sheet: EnumProperty(name='Size', items=[('2048', '2048', ''), ('4096', '4096', ''), ('8192', '8192', '')], default='4096')
     project: StringProperty(subtype='FILE_PATH')
     game: StringProperty(name='Game folder', subtype='DIR_PATH', description='The folder with data.rpf in it. It is only read, never changed')
@@ -170,6 +208,9 @@ class LV_Livery(bpy.types.PropertyGroup):
 
     def active(self):
         return self.decals[self.index] if 0 <= self.index < len(self.decals) else None
+
+    def active_mask(self):
+        return self.masks[self.mask_index] if 0 <= self.mask_index < len(self.masks) else None
 
     def add(self, at=None):
         """New entry above the selected one (or at list position `at`)."""

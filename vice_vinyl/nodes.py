@@ -6,10 +6,10 @@ import numpy as np
 import bpy
 from . import core, car
 
-LAYERS, PLACE, INK, GATE = 'LV Layers', 'LV Place', 'LV Ink', 'LV Gate'
+LAYERS, PLACE, INK, GATE, MASK = 'LV Layers', 'LV Place', 'LV Ink', 'LV Gate', 'LV Mask %d'
 PAD, WIDE, TALL = 32, 8256, 4160
 MAX = 256
-_drawn = {'pages': None}
+_drawn = {'pages': None, 'masks': None}
 
 
 # ---- node helpers
@@ -241,6 +241,23 @@ def draw_gate(decals):
     im['lv_dirty'] = True
 
 
+def draw_masks(rows, sig):
+    """rows: square bool arrays, one per mask, top row first. Three go into each image."""
+    if _drawn['masks'] == sig and all(bpy.data.images.get(MASK % k) for k in range(-(-len(rows) // 3))):
+        return
+    for k in range(-(-len(rows) // 3)):
+        n = rows[0].shape[0]
+        A = np.zeros((n, n, 4), np.float32)
+        A[..., 3] = 1
+        for c, r in enumerate(rows[k * 3:k * 3 + 3]):
+            A[..., c] = r[::-1]
+        im = new_image(MASK % k, n, n)
+        im.pixels.foreach_set(A.ravel())
+        im.update()
+        im['lv_dirty'] = True
+    _drawn['masks'] = sig
+
+
 def pack_dirty():
     for im in bpy.data.images:
         if im.get('lv_dirty') and im.name.startswith('LV '):
@@ -297,22 +314,40 @@ def shape(decals):
     return u + [3] * (-len(u) % 4) if u else []
 
 
-def rebuild(decals):
-    """Decals bottom to top. Remakes the graph; call after adding, removing, reordering or swapping images."""
+def rebuild(decals, masks=0):
+    """Decals bottom to top, and how many masks there are. Remakes the graph; call after adding, removing, reordering or swapping images."""
     g = install()
     if not g:
         return
     decals = [d for d in decals if d.image and d.image.size[0]][:MAX]
     where = build_pages(list({d.image.name: d.image for d in decals}.values()))
     draw_gate(decals)
-    want = shape(decals)
-    if list(g.get('lv_slots', [])) != want or not g.nodes:
+    want, sets = shape(decals), -(-masks // 3)
+    if list(g.get('lv_slots', [])) != want or g.get('lv_masks', 0) != sets or not g.nodes:
         g.nodes.clear()
         out = g.nodes.new('NodeGroupOutput')
         at = g.nodes.new('ShaderNodeAttribute')
         at.attribute_name = 'panel'
         pu = _m(g, 'DIVIDE', _m(g, 'ADD', at.outputs['Fac'], .5), 256.)
-        maps, col, al = {}, None, None
+        maps, col, al, cut = {}, None, None, []
+        for k in range(sets):
+            q = g.nodes.new('ShaderNodeUVMap')
+            q.uv_map = car.UVMAP[3]
+            t = g.nodes.new('ShaderNodeTexImage')
+            t.name, t.extension, t.interpolation, t.image = 'Mask %d' % k, 'EXTEND', 'Linear', bpy.data.images[MASK % k]
+            g.links.new(q.outputs[0], t.inputs[0])
+            s = g.nodes.new('ShaderNodeSeparateColor')
+            g.links.new(t.outputs[0], s.inputs[0])
+            cut.append(_xyz(g, *s.outputs[:3]))
+
+        def masked(name):
+            """0..1: how much the chosen masks cover this spot."""
+            tot = None
+            for k, x in enumerate(cut):
+                q = _v(g, 'DOT_PRODUCT', x, (0., 0., 0.))
+                q.node.name = '%s %d' % (name, k)
+                tot = q if tot is None else _m(g, 'ADD', tot, q)
+            return _m(g, 'MINIMUM', tot, 1.)
         for r, uvset in enumerate(want):
             if uvset not in maps:
                 q = g.nodes.new('ShaderNodeUVMap')
@@ -335,16 +370,23 @@ def rebuild(decals):
             g.links.new(t.outputs[0], k.inputs['Pixel'])
             g.links.new(t.outputs[1], k.inputs['Pixel alpha'])
             g.links.new(p.outputs[1], k.inputs['Inside'])
-            g.links.new(s.outputs[0], k.inputs['Gate'])
+            g.links.new(_m(g, 'MULTIPLY', s.outputs[0], _m(g, 'SUBTRACT', 1., masked('Cut %d' % r))) if cut else s.outputs[0], k.inputs['Gate'])
             if col:
                 g.links.new(col, k.inputs['Under'])
                 g.links.new(al, k.inputs['Under alpha'])
             col, al = k.outputs
+        if cut:                 # the red view of a mask, on top of everything
+            s = _m(g, 'MULTIPLY', masked('Show'), .7)
+            red, k = _xyz(g, 1., .03, .08), _m(g, 'SUBTRACT', 1., s)
+            col = _v(g, 'ADD', _v(g, 'SCALE', red, scale=s), _v(g, 'SCALE', col, scale=k)) if col else _v(g, 'SCALE', red, scale=s)
+            al = _m(g, 'ADD', s, _m(g, 'MULTIPLY', al, k)) if al else s
         if col:
             g.links.new(_v(g, 'SCALE', col, scale=_m(g, 'DIVIDE', 1., _m(g, 'MAXIMUM', al, 1e-5))), out.inputs[0])
             g.links.new(al, out.inputs[1])
         _tidy(g)
-        g['lv_slots'] = want
+        g['lv_slots'], g['lv_masks'] = want, sets
+    for k in range(sets):
+        g.nodes['Mask %d' % k].image = bpy.data.images[MASK % k]
     for r in range(len(decals), len(want)):          # spare slots draw nothing
         g.nodes['Ink %d' % r].inputs['Opacity'].default_value = 0.
         g.nodes['Page %d' % r].image = bpy.data.images['LV Page 1']
@@ -372,3 +414,13 @@ def push(d, r):
     k['Three colours'].default_value = 1. if d.tint else 0.
     for n, c in (('Red area', d.col_r), ('Green area', d.col_g), ('Blue area', d.col_b)):
         k[n].default_value = tuple(c)
+    choose('Cut %d' % r, d.masks_on())
+
+
+def choose(name, numbers):
+    """Which masks (by position in the list) a decal, or the red view, uses."""
+    g = bpy.data.node_groups.get(LAYERS)
+    k = 0
+    while g and '%s %d' % (name, k) in g.nodes:
+        g.nodes['%s %d' % (name, k)].inputs[1].default_value = tuple(1. if k * 3 + c in numbers else 0. for c in range(3))
+        k += 1

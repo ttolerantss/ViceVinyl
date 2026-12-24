@@ -2,7 +2,7 @@
 
 # ViceVinyl
 
-A Blender add-on for making GTA VI vehicle liveries. Place your own decals on the car with the mouse, or use one image as a full wrap, then export everything with the positions written as the game's own values.
+A Blender add-on for making GTA VI vehicle liveries. Place decals by dragging a box on the car, keep them off trim and pillars with masks, or use one image as a full wrap, then export everything with the positions written as the game's own values.
 
 It works with any GTA VI vehicle, not only police and fire. **No game files are included.** You need to bring your own vehicle model.
 
@@ -37,17 +37,46 @@ The car must be real size, stand upright, and face +Y.
 
 ## Place decals
 
-- **Add my own image**: PNG with transparency. You can also drop a PNG on the car. Game sizes are 256 to 2048 pixels, powers of two; 2 to 4 times larger is fine for previews.
-- **Place with the mouse**: point at the car. Wheel changes size, Ctrl + wheel turns, F mirrors, click keeps, Esc cancels. The image always starts upright for somebody looking at that side.
+1. Press **Add decal** and choose *Game decal*, *My own image* or *Full wrap*. The new decal lands in the middle of what you are looking at. You can also drop a PNG on the car.
+2. It is selected in the list and has a **box on the car**. Pick another line in the list and the box jumps to that decal.
+3. Drag the box:
+
+| Grab | Does |
+|---|---|
+| Inside the box | Move |
+| Corner | Bigger or smaller |
+| Side | Stretch one way |
+| Round handle | Turn. Hold Ctrl for steps of 15 degrees |
+
+Hold Shift to go slower, press Esc while dragging to put it back. The top of the view shows the part of the car, the size in cm and the angle.
+
+- **Look at it** turns the view to the selected decal, for when it is on the other side. **Bring it here** moves it to where you are looking.
+- **Box on the car** hides the box. It also needs Blender's own gizmos on (the button at the top right of the view).
+- **Images**: PNG with transparency. Game sizes are 256 to 2048 pixels, powers of two; 2 to 4 times larger is fine for previews.
 - **Arrows and turn buttons**: small steps, in centimetres and degrees, along the car.
 - **Copy to other side**: *Keep readable* for text and badges, *Mirror* for stripes. The copy goes to the matching panels.
 - **List**: the top line is drawn on top. The eye hides a decal. Double-click to rename.
-- **Where it may show**: the panels a decal may cover. A decal never shows on other panels, even if it is bigger. The game never mixes glass and bodywork in one decal, so use two for that.
+- **Where it may show**: the panels a decal may cover. A decal never shows on other panels, even if it is bigger. The game never mixes glass and bodywork in one decal, so use two for that. **Choose panels while moving** lets the panels follow the decal; panels you picked by hand are kept.
 - **Swap the image**: another PNG in the same place, in every decal that uses it if you like.
 - **Watch the image files**: save in Photoshop or Illustrator and the car updates.
 - **Three-colour mask**: for images drawn in pure red, green and blue. Each area gets the colour you choose, so one image can serve many liveries.
 
 Every decal is drawn from its own pixels, so a small badge stays sharp.
+
+## Masks
+
+A panel often includes more than paint: plastic trim, window frames, a pillar that belongs to the wing. A mask keeps decals off any area you like.
+
+- **Pick parts**: point at the car, the part lights up, click to mask it. Shift + click takes everything of the same material, for example all plastic trim. Ctrl + click takes it away again.
+- **Brush**: paint on the car. Ctrl + drag takes away. `[` and `]` change the size.
+- **Draw a shape**: click points around an area, like a rear pillar, and click the first point to close it. Only what you can see inside the shape is masked.
+- **Selected faces**: in Edit Mode, mask the faces you selected.
+
+The mask is red while you work. Enter or right click keeps it, Esc cancels, Ctrl + Z goes one step back. **Both sides of the car** does the same on the other side.
+
+You can have up to 12 masks. Each one can cut every decal, only some, or be switched off. **Show only inside** turns it around. Turn **Show in red** off before you render.
+
+The game itself knows only whole panels. On export and in **Build for the game** the masked area is therefore cut out of the decal's image. If you move the decal later, build again. Left and right keep sharing one image when their cut-outs match.
 
 ## Full wraps
 
@@ -95,9 +124,13 @@ What to know:
 
 If a folder called `livery_library` sits next to the .blend, the tab also offers the game's own decals and liveries as starting points. The add-on does not come with one. The layout of that folder is described by `library.py`.
 
+**Add decal > Game decal** shows them all as pictures. Filter by kind (badges, lettering, stripes...) or by livery. Search looks at the name, the liveries that use it and the part of the car, so `coast guard door` works. Click a name to add it, either where you are looking or at the game's own spot. The window stays open, so you can add several. The same pictures are in the **Game decals** panel.
+
+**Unit numbers** on police cars are not decals. The game writes them on a small plate of their own, so they are not in the list and stay on the car when you replace that livery. **Start from** and **Build for the game** say when a livery has one, if the library knows it (`unit_number`).
+
 ## Limits
 
-- Confirmed in the game (VODKA with VISE, December 2026): one moved decal and one replaced image. A complete livery and the vicerpf loader have not been tried in the game. Those files are checked by reading them back and repainting the car from them.
+- Confirmed in the game (VODKA with VISE, December 2026): one moved decal and one replaced image. A complete livery, a masked decal and the vicerpf loader have not been tried in the game. Those files are checked by reading them back and repainting the car from them.
 - It replaces a game livery. Adding a new one next to them is not possible yet, because the list of liveries sits in an archive that would have to be rebuilt and its signature check turned off.
 - Made for version 1.0.2.1 of the Xbox build. After a game update, build again.
 - `Location`, `SizeCategory` and `AspectRatio` are not understood. New decals get the values most game decals of that shape have.
@@ -113,7 +146,8 @@ Background Blender, with a vehicle file of your own that has a `livery_library` 
 ```
 blender -b --factory-startup car.blend -P tests/test_controls.py -- output_folder
 blender -b --factory-startup car.blend -P tests/test_prepare.py
-blender -b --factory-startup car.blend -P tests/test_build.py -- output_folder game_folder game|own|wrap|store|copy
+blender -b --factory-startup car.blend -P tests/test_masks.py -- output_folder
+blender -b --factory-startup car.blend -P tests/test_build.py -- output_folder game_folder game|own|wrap|mask|store|copy
 blender -b --factory-startup -P tests/test_game.py -- game_folder livery_library output_folder places|read|encode|store
 ```
 

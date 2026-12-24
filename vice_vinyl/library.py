@@ -47,6 +47,11 @@ def _keep(key, items):           # Blender needs these strings to stay alive
     return items
 
 
+def number_text(l):
+    """Some liveries bring a unit number that the game itself writes on the car."""
+    return 'Has a unit number on the %s' % l['unit_number'] if l and l.get('unit_number') else ''
+
+
 NONE = [('0', 'No game decals found', '')]
 
 
@@ -54,7 +59,7 @@ def livery_items(self, c):
     d = get()
     if not d:
         return NONE
-    return _s['keep'].get('liv') or _keep('liv', [(str(l['n']), '%02d  %s' % (l['n'], l['title']), '%d decals' % len(l['decals'])) for l in d['liveries']])
+    return _s['keep'].get('liv') or _keep('liv', [(str(l['n']), '%02d  %s' % (l['n'], l['title']), '%d decals%s' % (len(l['decals']), '. ' + number_text(l) if number_text(l) else '')) for l in d['liveries']])
 
 
 def filter_items(self, c):
@@ -75,39 +80,62 @@ def icon(name):
     return p[name].icon_id
 
 
-def sticker_items(self, c):
+KINDS = [('ALL', 'Everything', ''), ('BADGE', 'Badges', 'Seals, stars and shields'), ('TEXT', 'Lettering', 'Words and numbers'), ('STRIPE', 'Stripes', 'Side graphics, bars and chevrons'), ('FLAG', 'Flags', ''), ('WRAP', 'Full wraps', 'One image over the whole car'), ('OTHER', 'Other', '')]
+WORDS = (('WRAP', ('wrap',)), ('FLAG', ('flag',)), ('BADGE', ('seal', 'badge', 'star', 'shield', 'crest', 'emblem', 'logo', 'accreditation')),
+         ('STRIPE', ('bar', 'chevron', 'stripe', 'side', 'slash', 'wave', 'line', 'lines', 'reflector', 'strip', 'colour', 'curve', 'swoosh', 'band')),
+         ('TEXT', ('text', 'police', 'sheriff', 'number', 'aligned', 'stacked', 'trooper', 'serve', 'team', 'county', 'response', 'guard', 'lettering', 'name', 'italic', 'department', 'justice', 'large', 'small', 'fire', 'rescue', 'ambulance')))
+
+
+def kind(name):
+    w = set(name.lower().replace(',', ' ').replace('(', ' ').replace(')', ' ').split())
+    return next((k for k, q in WORDS if w & set(q)), 'OTHER')
+
+
+def _places(s):
+    """Different spots of one decal: [(livery, place in it, words)]. Liveries often repeat the same spot."""
+    from .car import describe
+    seen, out = set(), []
+    for n, k in s['uses']:
+        l = livery(n)
+        la = l['decals'][k]['layout']
+        key = json.dumps([la.get(x) for x in ('UVSet', 'ScaleX', 'ScaleY', 'TranslationX', 'TranslationY', 'Rotation', 'Indices')]) if la else 'wrap'
+        if key not in seen:
+            seen.add(key)
+            out.append((n, k, describe(la['Indices']) if la else 'Whole car', l['title']))
+    return out
+
+
+def places(key):
+    d = get()
+    if not d or key not in d['stickers']:
+        return []
+    return _s['keep'].get('at' + key) or _keep('at' + key, _places(d['stickers'][key]))
+
+
+def _words(key, s):
+    q = _s['keep'].get('w' + key)
+    if not q:
+        q = ' '.join([s['name'], dict((k[0], k[1]) for k in KINDS)[kind(s['name'])]] + [livery(n)['title'] for n, _ in s['uses']] + [p[2] for p in places(key)]).lower()
+        _keep('w' + key, q)
+    return q
+
+
+def found(L):
+    """Keys of the game decals that match the filters. Every word may match the name, the livery or the part of the car."""
     d = get()
     if not d:
-        return NONE
-    n, q = int(self.lib_from or 0), self.lib_search.lower().strip()
-    key = 'stk%d|%s' % (n, q)
+        return []
+    n, q = int(L.lib_from or 0), L.lib_search.lower().split()
+    key = 'f%d|%s|%s' % (n, L.lib_kind, ' '.join(q))
     if key in _s['keep']:
         return _s['keep'][key]
     out = []
-    for i, (k, s) in enumerate(d['stickers'].items()):
-        if (not n or any(u[0] == n for u in s['uses'])) and (not q or q in s['name'].lower()):
-            out.append((k, s['name'], '', icon(s['preview']), i))
-    return _keep(key, sorted(out, key=lambda x: x[1]) or [('0', 'Nothing found', '', 0, 9999)])
+    for k, s in d['stickers'].items():
+        if (not n or any(u[0] == n for u in s['uses'])) and L.lib_kind in ('ALL', kind(s['name'])) and all(w in _words(k, s) for w in q):
+            out.append(k)
+    order = {k[0]: i for i, k in enumerate(KINDS)}
+    return _keep(key, sorted(out, key=lambda k: (order[kind(d['stickers'][k]['name'])], d['stickers'][k]['name'])))
 
 
 def refilter(self, c):
-    it = sticker_items(self, c)
-    if self.lib_pick not in [i[0] for i in it]:
-        self.lib_pick = it[0][0]
-
-
-def use_items(self, c):
-    from .car import describe
-    d = get()
-    s = d and d['stickers'].get(self.lib_pick)
-    if not s:
-        return [('0', 'Nowhere', '')]
-    key = 'use' + self.lib_pick
-    if key in _s['keep']:
-        return _s['keep'][key]
-    out = []
-    for n, k in s['uses']:
-        l = livery(n)
-        r = l['decals'][k]
-        out.append(('%d.%d' % (n, k), '%s: %s' % (l['title'], describe(r['layout']['Indices']) if r['layout'] else 'whole body'), ''))
-    return _keep(key, out)
+    self.lib_page = 0

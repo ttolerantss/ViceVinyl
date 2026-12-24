@@ -2,14 +2,14 @@
 """ViceVinyl: place decals on GTA VI vehicles in Blender and export the livery."""
 import bpy
 from bpy.app.handlers import persistent
-from . import build, car, core, data, files, game, library, nodes, ops, setup, ui
+from . import build, car, core, data, files, game, library, masks, masktools, nodes, ops, overlay, setup, ui
 
-CLASSES = (data.LV_Decal, data.LV_Livery) + ops.CLASSES + ui.CLASSES + setup.CLASSES
+CLASSES = (data.LV_Mask, data.LV_Decal, data.LV_Livery) + ops.CLASSES + masktools.CLASSES + overlay.CLASSES + ui.CLASSES + setup.CLASSES
 
 
 def _refresh():
     for s in bpy.data.scenes:
-        if len(s.livery.decals) or s.livery.on:
+        if len(s.livery.decals) or s.livery.on or len(s.livery.masks):
             data.redraw(s)
 
 
@@ -17,15 +17,19 @@ def _refresh():
 def loaded(*_):
     car.forget()
     library.forget()
-    nodes._drawn['pages'] = None
+    masks.forget()
+    overlay.forget()
+    overlay.state['tool'] = None
+    nodes._drawn.update(pages=None, masks=None)
     if car.host_group():
         _refresh()
 
 
 @persistent
 def undone(*_):
+    overlay.forget()
     if car.host_group():
-        nodes._drawn['pages'] = None
+        nodes._drawn.update(pages=None, masks=None)
         _refresh()
 
 
@@ -54,11 +58,13 @@ def register():
     bpy.types.Scene.livery_setup = bpy.props.PointerProperty(type=setup.LV_Setup)
     for n, f in HOOKS:
         getattr(bpy.app.handlers, n).append(f)
+    overlay.start()
     if not bpy.app.background:
         bpy.app.timers.register(watch, first_interval=2, persistent=True)
 
 
 def unregister():
+    overlay.stop()
     if bpy.app.timers.is_registered(watch):
         bpy.app.timers.unregister(watch)
     for n, f in HOOKS:

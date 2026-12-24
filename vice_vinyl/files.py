@@ -5,7 +5,7 @@ import re
 import shutil
 import bpy
 import numpy as np
-from . import car, core, data, library, nodes
+from . import car, core, data, library, masks, nodes
 
 ASPECT = {1: 0, 2: 1, 4: 2, 8: 3}
 LAYOUT = {'Location': '0xb10dceb2', 'UVSet': 3, 'AspectRatio': 0, 'SizeCategory': 1, 'InternalLayer': 0}
@@ -98,6 +98,14 @@ def save_project(scene, path):
     root = os.path.join(os.path.dirname(path), folder)
     os.makedirs(root, exist_ok=True)
     names, used, out = {}, set(), []
+    cuts = []
+    for m in scene.livery.masks:
+        n = 'mask_%d.png' % m.uid
+        used.add(n[:-4])
+        q = np.repeat(masks.area(m)[..., None], 4, 2).astype(np.uint8) * 255
+        q[..., 3] = 255
+        core.write_png(os.path.join(root, n), [q], masks.SIZE, masks.SIZE)
+        cuts.append(dict(name=m.name, number=m.uid, image=folder + '/' + n, on=m.on, invert=m.invert))
     for d in scene.livery.decals:
         if not d.image:
             continue
@@ -111,16 +119,27 @@ def save_project(scene, path):
             q = nodes.pixels(d.image)
             core.write_png(os.path.join(root, k + '.png'), [q], q.shape[1], q.shape[0])
             names[d.image.name] = folder + '/' + k + '.png'
-        out.append(dict(name=d.name, image=names[d.image.name], original=d.image.get('lv_path'), library=d.image.get('lv_texture'), texture=d.image.get('lv_hash'), visible=d.visible, opacity=round(d.opacity, 4), lock=d.lock, **values(d)))
+        out.append(dict(name=d.name, image=names[d.image.name], original=d.image.get('lv_path'), library=d.image.get('lv_texture'), texture=d.image.get('lv_hash'), visible=d.visible, opacity=round(d.opacity, 4), lock=d.lock, ignores_masks=[int(x) for x in d.free.split(',') if x], **values(d)))
     lib = library.get()
-    s = dict(format='vicevinyl-project', version=1, vehicle=(lib or {}).get('vehicle') or bpy.path.display_name_from_filepath(bpy.data.filepath), note='Decals are listed top layer first.', base_livery=getattr(scene, 'pv_livery', None), paint=getattr(scene, 'pv_paint', None), paint_colour=list(getattr(scene, 'pv_paint_color', ())), decals=out)
+    s = dict(format='vicevinyl-project', version=1, vehicle=(lib or {}).get('vehicle') or bpy.path.display_name_from_filepath(bpy.data.filepath), note='Decals are listed top layer first.', base_livery=getattr(scene, 'pv_livery', None), paint=getattr(scene, 'pv_paint', None), paint_colour=list(getattr(scene, 'pv_paint_color', ())), masks=cuts, decals=out)
     with open(path, 'w', encoding='utf-8') as f:
         json.dump(s, f, indent=1)
     scene.livery.project = path
     return len(out)
 
 
-def _fill(scene, path, rows):
+def _read_mask(p):
+    im = bpy.data.images.load(p, check_existing=False)
+    im.colorspace_settings.name = 'Non-Color'
+    q = nodes.pixels(im)
+    bpy.data.images.remove(im)
+    if q is None:
+        return ''
+    i = np.arange(masks.SIZE)
+    return masks.pack(q[i * q.shape[0] // masks.SIZE][:, i * q.shape[1] // masks.SIZE, 0] > 127)
+
+
+def _fill(scene, path, rows, cuts=None):
     """Replace the list. rows top layer first; image paths relative to the file."""
     L, here, lost = scene.livery, os.path.dirname(path), []
     ims = []
@@ -134,7 +153,20 @@ def _fill(scene, path, rows):
         if r.get('texture'):
             im['lv_hash'] = r['texture']
         ims.append(im)
+    bits = []
+    for r in cuts or ():
+        p = os.path.normpath(os.path.join(here, r['image']))
+        good = p.startswith(os.path.normpath(here)) and os.path.isfile(p)
+        bits.append(_read_mask(p) if good else '')
+        if not good:
+            lost.append(r['name'])
     with data.hold():
+        if cuts is not None:
+            L.masks.clear()
+            L.mask_index = 0
+            for r, b in zip(cuts, bits):
+                m = L.masks.add()
+                m.name, m.uid, m.on, m.invert, m.bits = r['name'], r['number'], r['on'], r['invert'], b
         L.decals.clear()
         L.index = 0
         for r, im in zip(rows, ims):
@@ -143,6 +175,7 @@ def _fill(scene, path, rows):
             d = L.add(len(L.decals))
             apply_values(d, r)
             d.name, d.image, d.visible, d.opacity, d.lock = r['name'], im, r.get('visible', True), r.get('opacity', 1), r.get('lock', True)
+            d.free = ','.join(str(int(x)) for x in r.get('ignores_masks', ()))
         L.index = 0
     L.on = True
     data.redraw(scene)
@@ -162,7 +195,7 @@ def open_project(scene, path):
                 setattr(scene, a, s[k])
             except TypeError:
                 pass
-    lost = _fill(scene, path, s['decals'])
+    lost = _fill(scene, path, s['decals'], s.get('masks', []))
     scene.livery.project = path
     return lost
 
@@ -189,7 +222,7 @@ def write_sheets(scene, base, n):
             if d.image.name not in cache:
                 cache[d.image.name] = nodes.pixels(d.image)
             maps_ids = set(d.panel_list()) if not d.all_body else set(range(256)) - core.GLASS_IDS - set(core.GLASS)
-            jobs.append(dict(pixels=cache[d.image.name], m=d.matrix(), tint=d.tint, colours=[tuple(d.col_r), tuple(d.col_g), tuple(d.col_b)], opacity=d.opacity, panels=maps_ids))
+            jobs.append(dict(pixels=cache[d.image.name], m=d.matrix(), tint=d.tint, colours=[tuple(d.col_r), tuple(d.col_g), tuple(d.col_b)], opacity=d.opacity, panels=maps_ids, hide=masks.hide(scene, d)))
         p = base + ('.png' if u == 3 else '__extra_uv%d.png' % u)
         core.write_png(p, core.paint(jobs, n, panel_maps(u)), n, n)
         out.append(p)
@@ -287,10 +320,12 @@ def export_game(scene, folder, title, n):
     os.makedirs(os.path.join(folder, 'textures'), exist_ok=True)
     rows, renumbered = game_rows(scene)
     files, used, out = {}, set(), []
-    for r in rows:
+    cuts = masks.baked(scene, [r['_d'] for r in rows])
+    for at, r in enumerate(rows):
         d = r.pop('_d')
         known = r.pop('known')
-        key = (d.image.name, round(d.opacity, 4))
+        cut, hole = cuts.get(at, (0, None))
+        key = (d.image.name, round(d.opacity, 4), cut)
         if key not in files:
             s = safe(re.sub(r'\.\w{3,4}(\.\d+)?$', '', d.image.name.removeprefix('LV ')))
             k, i = s, 2
@@ -298,15 +333,17 @@ def export_game(scene, folder, title, n):
                 k, i = '%s_%d' % (s, i), i + 1
             used.add(k.lower())
             q = nodes.pixels(d.image).copy()
+            if cut:
+                q = masks.cut_pixels(q, hole)
             if d.opacity < 1:
                 q[..., 3] = (q[..., 3] * d.opacity + .5).astype(np.uint8)
             core.write_png(os.path.join(folder, 'textures', k + '.png'), [q], q.shape[1], q.shape[0])
-            files[key] = 'textures/' + k + '.png'
-        if d.opacity < 1 and r['sticker']:
+            files[key] = 'textures/' + k + '.png', [q.shape[1], q.shape[0]]
+        if (d.opacity < 1 or cut) and r['sticker']:
             r['sticker']['textureHash64'] = None
-        r['image'], r['image_size'] = files[key], list(d.image.size)
+        r['image'], r['image_size'] = files[key]
         r['texture'] = r['sticker']['textureHash64'] if r['sticker'] else None
-        r['library'] = d.image.get('lv_texture') if d.opacity >= 1 else None
+        r['library'] = d.image.get('lv_texture') if d.opacity >= 1 and not cut else None
         r['new_image'] = r['texture'] is None and not (r['wrap'] and r['library'])
         r['panels_in_words'] = 'whole body' if r['wrap'] else car.describe(r['layout']['Indices'])
         r['from_game_layout'] = known

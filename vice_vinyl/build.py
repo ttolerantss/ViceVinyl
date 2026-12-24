@@ -10,7 +10,7 @@ import os
 import shutil
 import struct
 import numpy as np
-from . import core, data, files, game, library, nodes
+from . import core, data, files, game, library, masks, nodes
 
 OFF = dict(ScaleX=20., ScaleY=20., TranslationX=8., TranslationY=8.)        # nowhere on the sheet
 LAYERS = 3                    # the game's own positions use layers 0, 1 and 2
@@ -24,16 +24,18 @@ GRID = np.array([(i, j, 16 - i - j) for i in range(17) for j in range(17 - i)], 
 class Art:
     """One image as it will look on the car: opacity applied, with or without ink colours."""
 
-    def __init__(self, d):
+    def __init__(self, d, hole=None):
         q = nodes.pixels(d.image).copy()
+        if hole is not None:
+            q = masks.cut_pixels(q, hole)
         q[..., 3] = np.rint(q[..., 3] * d.opacity).astype(np.uint8)
-        self.pixels, self.size, self.names = q, tuple(d.image.size), []
+        self.pixels, self.size, self.names = q, (q.shape[1], q.shape[0]), []
         self.inks = tuple(tuple(round(x * 255) for x in getattr(d, c)) for c in ('col_r', 'col_g', 'col_b')) if d.tint else None
         self.small, self.known = self._plain(q[::max(1, q.shape[0] // 256), ::max(1, q.shape[1] // 256)]), {}
 
     @staticmethod
-    def key(d):
-        return d.image.name, round(d.opacity, 4), tuple(round(x * 255) for c in ('col_r', 'col_g', 'col_b') for x in getattr(d, c)) if d.tint else None
+    def key(d, cut=0):
+        return d.image.name, cut, round(d.opacity, 4), tuple(round(x * 255) for c in ('col_r', 'col_g', 'col_b') for x in getattr(d, c)) if d.tint else None
 
     def _plain(self, q):
         """Full colour pixels, inks applied."""
@@ -93,8 +95,8 @@ def slots(n):
 
 # ---- the decals ---------------------------------------------------------------------------
 class Item:
-    def __init__(self, d):
-        self.name, self.key, self.body = d.name, Art.key(d), d.all_body
+    def __init__(self, d, cut=0):
+        self.name, self.key, self.body = d.name, Art.key(d, cut), d.all_body
         if d.all_body:
             maps = files.panel_maps(3) or {}
             ids = [int(p) for p in sorted(maps) if p < 128 and p not in core.GLASS]
@@ -116,18 +118,21 @@ class Item:
 def collect(scene):
     """-> items bottom to top, {key: Art}, things to tell."""
     items, art, tell = [], {}, []
-    for d in data.stack(scene):
+    S = data.stack(scene)
+    cuts = masks.baked(scene, S)
+    for at, d in enumerate(S):
         if not d.visible or d.opacity <= 0:
             tell.append('"%s" is hidden and is left out' % d.name)
             continue
-        i = Item(d)
+        cut, hole = cuts.get(at, (0, None))
+        i = Item(d, cut)
         if not i.place['Indices']:
             tell.append('"%s" has no panels and is left out' % d.name)
             continue
         if len(i.place['Indices']) > 255:
             raise ValueError('"%s" covers too many panels' % d.name)
         if i.key not in art:
-            art[i.key] = Art(d)
+            art[i.key] = Art(d, hole)
         art[i.key].names.append(d.name)
         items.append(i)
     for n, i in enumerate(items):

@@ -41,8 +41,13 @@ for name, o, dr, want in (('right rear door', (5, -.9, .1), (-1, 0, 0), 36), ('b
 d.tint = True; d.col_r = (1, .5, 0); q = g().nodes['Ink %d' % V.data._slot(d)].inputs; ck('three colours', q['Three colours'].default_value == 1 and near(q['Red area'].default_value, (1, .5, 0))); d.tint = False
 O.replace(filepath=B, everywhere=True, colours=True, shape=True); m, t = V.ops.now_at(d, k); mw = V.car.metres(k, t, 3, m); ck('swap image', d.image.size[0] == 1024 and d.image.size[1] == 256 and abs(mw[0] / mw[1] - 4) < .3, mw)
 for st in V.library.get()['stickers']:
-    L.lib_pick = st; ck('library uses', V.library.use_items(L, None)[0][0] != '0')
-L.lib_pick = 'x' if False else [a for a, b in V.library.get()['stickers'].items() if b['name'].startswith('NOOSE seal')][0]; L.lib_use = V.library.use_items(L, None)[0][0]; c0 = len(L.decals); O.add_game(); ck('add game decal', len(L.decals) == c0 + 1 and 'OOSE seal' in L.active().name); L.lib_search = 'sheriff'; ck('search', all('heriff' in x[1].lower() for x in V.library.sticker_items(L, None)) and len(V.library.sticker_items(L, None)) > 1); L.lib_search = ''
+    ck('library places', len(V.library.places(st)) > 0)
+st = [a for a, b in V.library.get()['stickers'].items() if b['name'].startswith('NOOSE seal')][0]; c0 = len(L.decals); O.add_game(sticker=st); ck('add game decal', len(L.decals) == c0 + 1 and 'OOSE seal' in L.active().name)
+F = lambda: [V.library.get()['stickers'][x]['name'] for x in V.library.found(L)]; ALL = V.library.get()['stickers']
+ck('browser shows all', len(F()) == len(ALL)); L.lib_search = 'sheriff'; ck('search', len(F()) > 5 and any('star' in x.lower() for x in F())); L.lib_search = 'coast guard door'; ck('search by livery and part', 0 < len(F()) < 12, F()); L.lib_search = 'zzz'; ck('nothing found', F() == []); L.lib_search = ''
+sizes = {}
+for q in V.library.KINDS[1:]: L.lib_kind = q[0]; sizes[q[0]] = len(F())
+ck('kinds add up', sum(sizes.values()) == len(ALL) and sizes['OTHER'] < 6 and sizes['WRAP'] == 5, sizes); print(sizes); L.lib_kind = 'OTHER'; print('other:', F()); L.lib_kind = 'ALL'; L.lib_page = 3; L.lib_search = 'a'; ck('page goes back', L.lib_page == 0); L.lib_search = ''
 wp = png(join(out, 'wrap.png'), 2048, 2048, lambda q, x, y: q.__setitem__(slice(None), np.stack([x // 8, y // 8, x * 0 + 90, x * 0 + 255], -1).astype(np.uint8))); O.add_wrap(filepath=wp); ck('wrap at the bottom', L.decals[-1].all_body and L.index == len(L.decals) - 1 and not bpy.ops.lv.nudge.poll()); O.template(filepath=join(out, 'template.png')); ck('template', os.path.getsize(join(out, 'template.png')) > 10000)
 # reload when the file changes
 import time as T; T.sleep(.05); png(B, 1024, 256, lambda q, x, y: q.__setitem__(slice(None), (255, 255, 0, 255))); os.utime(B); ck('reload', V.data.reload_changed(s) == 1); d = next(x for x in L.decals if x.name == 'badge 1024'); ck('reload pixels', tuple(V.nodes.pixels(d.image)[5, 5]) == (255, 255, 0, 255)); ck('no reload', V.data.reload_changed(s) == 0)

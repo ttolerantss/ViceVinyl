@@ -5,7 +5,8 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras import view3d_utils
-from . import build, car, core, data, files, library, nodes
+from mathutils import Matrix
+from . import build, car, core, data, files, library, nodes, overlay
 
 UNDO = {'REGISTER', 'UNDO'}
 
@@ -73,13 +74,31 @@ def put(d, k, t, point, turn=0., mirrored=False, panels=True):
         choose_panels(d, k, t, point)
 
 
-def choose_panels(d, k, t, point):
+def slide(d, k, t, point, turn, mirrored):
+    """Move the middle of the decal. Its angle on the sheet stays, so it does not wobble over curves; it is only
+    set again where the sheet itself turns, like from a door to the roof."""
+    uv = k.spot(t, point, d.uvset)
+    with data.hold():
+        d.tx, d.ty = .5 - uv[0], .5 - uv[1]
+    now, mir = car.reading(k, t, d.uvset, d.matrix())
+    rot, f = d.rot, None
+    if mir != mirrored or abs((now - turn + 180) % 360 - 180) > 20:
+        rot, f = car.upright(k, t, d.uvset, turn, mirrored)
+    d.place(d.sx if f is None else f * abs(d.sx), d.sy if f is None else abs(d.sy), uv[0], uv[1], rot)
+
+
+def panels_for(d, k, t, point):
     m = d.matrix()
     r = max(car.metres(k, t, d.uvset, m)) * .75 + .1
     ids = k.panels_under(m, d.uvset, bool(k.glass[t]), (np.asarray(point), r))
     p = int(k.panel[t])
     if p not in ids and p != 63:
         ids.append(p)
+    return ids
+
+
+def choose_panels(d, k, t, point):
+    ids = panels_for(d, k, t, point)
     if ids != d.panel_list() or d.all_body:
         d.set_panels(ids)
 
@@ -106,8 +125,43 @@ def view_middle(c, k, uvset=3):
     v = a.spaces.active.region_3d
     if not r or not v:
         return None
-    p = (r.width / 2, r.height / 2)
+    side = next((q.width for q in a.regions if q.type == 'UI'), 0) if c.preferences.system.use_region_overlap else 0
+    p = ((r.width - max(side, 0)) / 2, r.height / 2)
     return k.ray(view3d_utils.region_2d_to_origin_3d(r, v, p), view3d_utils.region_2d_to_vector_3d(r, v, p), uvset)
+
+
+def look_at(c):
+    """Turn the view so the selected decal faces it."""
+    a, b = c.area, overlay.box_of(c.scene)
+    if b is None or not a or a.type != 'VIEW_3D':
+        return False
+    v = a.spaces.active.region_3d
+    n = b.n
+    up = np.array([0, 0, 1.]) if abs(n[2]) < .75 else b.k.axes(b.t)[1]
+    if abs(n[2]) < .75:
+        n = n * [1, 1, .4]
+        n = n / np.linalg.norm(n)
+    right = np.cross(up, n)
+    right /= np.linalg.norm(right)
+    if v.view_perspective == 'CAMERA':
+        v.view_perspective = 'PERSP'
+    v.view_rotation = Matrix(np.stack([right, np.cross(n, right), n], 1).tolist()).to_quaternion()
+    v.view_location = b.c.tolist()
+    v.view_distance = max(1.6, 5 * max(np.linalg.norm(b.x), np.linalg.norm(b.y)))
+    v.update()
+    a.tag_redraw()
+    return True
+
+
+def show_it(c):
+    """After adding: turn the view only if the new decal would be out of sight."""
+    a, b = c.area, overlay.box_of(c.scene)
+    if b is None or not a or a.type != 'VIEW_3D':
+        return
+    v, r = a.spaces.active.region_3d, next(q for q in a.regions if q.type == 'WINDOW')
+    p = overlay.flat(r, v, b.c)
+    if p is None or not overlay.faces(b, v) or not (0 < p[0] < r.width and 0 < p[1] < r.height):
+        look_at(c)
 
 
 def add_png(c, path, spot=None):
@@ -210,6 +264,7 @@ class LV_OT_add_png(Any_, bpy.types.Operator):
                 return {'CANCELLED'}
         lv(c).on = True
         data.redraw(c.scene)
+        show_it(c)
         return {'FINISHED'}
 
     def invoke(self, c, e):
@@ -264,25 +319,89 @@ class LV_FH_drop(bpy.types.FileHandler):
 class LV_OT_add_game(Any_, bpy.types.Operator):
     bl_idname = 'lv.add_game'
     bl_label = 'Add game decal'
-    bl_description = "Add the chosen game decal at the game's own position"
-    mouse: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
+    sticker: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    use: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})        # "livery.place", empty = decide from the setting
+
+    @classmethod
+    def description(cls, c, p):
+        d = library.get()
+        s = d and d['stickers'].get(p.sticker)
+        if not s:
+            return 'Add this game decal'
+        t = list(dict.fromkeys(library.livery(n)['title'] for n, _ in s['uses']))
+        return 'Add "%s". Used by %s' % (s['name'], ', '.join(t[:4]) + (' and %d more' % (len(t) - 4) if len(t) > 4 else ''))
 
     def execute(self, c):
-        L = lv(c)
-        try:
-            n, k = (int(x) for x in L.lib_use.split('.'))
-        except ValueError:
+        L, P = lv(c), library.places(self.sticker)
+        if not P:
             return {'CANCELLED'}
-        files.add_game(c.scene, library.livery(n)['decals'][k])
+        n, i = (int(x) for x in self.use.split('.')) if self.use else P[0][:2]
+        r = library.livery(n)['decals'][i]
+        wrap = not r['layout']
+        d = files.add_game(c.scene, r, at=len(L.decals) if wrap else None)
         L.on = True
+        if not wrap and not self.use and L.lib_spot == 'VIEW':
+            k = car.get()
+            h = view_middle(c, k, d.uvset)
+            if h:
+                put(d, k, h[0], h[1])
         data.redraw(c.scene)
+        show_it(c)
+        self.report({'INFO'}, 'Added ' + d.name)
         return {'FINISHED'}
 
     def invoke(self, c, e):
-        r = self.execute(c)
-        if self.mouse and r == {'FINISHED'}:
-            bpy.ops.lv.place('INVOKE_DEFAULT')
-        return r
+        P = library.places(self.sticker)
+        if not self.use and lv(c).lib_spot == 'GAME' and len(P) > 1:
+            key = self.sticker
+
+            def draw(m, c):
+                m.layout.operator_context = 'EXEC_DEFAULT'
+                for n, i, where, title in P[:24]:
+                    p = m.layout.operator('lv.add_game', text='%s   (%s)' % (where, title))
+                    p.sticker, p.use = key, '%d.%d' % (n, i)
+            c.window_manager.popup_menu(draw, title='The game uses it in %d spots' % len(P))
+            return {'CANCELLED'}
+        return self.execute(c)
+
+
+class LV_OT_page(bpy.types.Operator):
+    bl_idname = 'lv.page'
+    bl_label = 'More decals'
+    bl_options = {'INTERNAL'}
+    to: IntProperty()
+
+    def execute(self, c):
+        lv(c).lib_page = max(0, self.to)
+        return {'FINISHED'}
+
+
+class LV_OT_browse(Any_, bpy.types.Operator):
+    bl_idname = 'lv.browse'
+    bl_label = 'Game decals'
+    bl_description = 'See all of the game\'s decals as pictures. Click one to add it'
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, c):
+        if car.host_group() is None:
+            return False
+        if library.get() is None:
+            cls.poll_message_set('There is no livery_library folder next to this file')
+            return False
+        return True
+
+    def execute(self, c):
+        return {'FINISHED'}
+
+    def invoke(self, c, e):
+        lv(c).lib_page = 0
+        s = c.preferences.system.ui_scale
+        return c.window_manager.invoke_props_dialog(self, width=int(min(1000, c.window.width / s - 60)), confirm_text='Done')
+
+    def draw(self, c):
+        from . import ui
+        ui.draw_decals(self.layout, c, 7, 4)
 
 
 class LV_OT_move(Active, bpy.types.Operator):
@@ -425,70 +544,135 @@ class LV_OT_flip(Sticker, bpy.types.Operator):
         return {'FINISHED'}
 
 
-class LV_OT_place(Sticker, bpy.types.Operator):
-    bl_idname = 'lv.place'
-    bl_label = 'Place with the mouse'
-    bl_description = 'Point at the car to move the decal. Wheel: size. Ctrl + wheel: turn. F: mirror. Click to keep, Esc to go back'
-    bl_options = {'REGISTER', 'UNDO', 'BLOCKING'}
-
-    def step(self, c, e):
-        d = lv(c).active()
-        w = self.window
-        x, y = e.mouse_x - w.x, e.mouse_y - w.y
-        o = view3d_utils.region_2d_to_origin_3d(w, self.view, (x, y))
-        hit = self.car.ray(o, view3d_utils.region_2d_to_vector_3d(w, self.view, (x, y)), d.uvset)
-        if hit:
-            put(d, self.car, hit[0], hit[1], self.turn, self.mir, lv(c).auto_panels)
-            self.where = car.panel_name(int(self.car.panel[hit[0]]))
-        c.area.header_text_set('%s   |   Wheel: size   Ctrl + wheel: turn (Shift: fine)   F: mirror   Click: keep   Esc: cancel' % self.where)
-
-    def modal(self, c, e):
-        d = lv(c).active()
-        if d is None or e.type in {'ESC', 'RIGHTMOUSE'}:
-            if d:
-                with data.hold():
-                    d.panels, d.all_body = self.keep[5], self.keep[6]
-                d.place(*self.keep[:5])
-                data.redraw(c.scene)
-            c.area.header_text_set(None)
-            return {'CANCELLED'}
-        if e.type == 'LEFTMOUSE' and e.value == 'PRESS' or e.type in {'RET', 'NUMPAD_ENTER'}:
-            c.area.header_text_set(None)
-            return {'FINISHED'}
-        if e.type in {'WHEELUPMOUSE', 'WHEELDOWNMOUSE'}:
-            s = 1 if e.type == 'WHEELUPMOUSE' else -1
-            if e.ctrl:
-                self.turn += s * (.25 if e.shift else 5)
-            else:
-                f = (1.01 if e.shift else 1.06) ** -s
-                with data.hold():
-                    d.sx, d.sy = d.sx * f, d.sy * f
-            self.step(c, e)
-        elif e.type == 'F' and e.value == 'PRESS':
-            self.mir = not self.mir
-            self.step(c, e)
-        elif e.type == 'MOUSEMOVE':
-            self.step(c, e)
-        elif e.type == 'MIDDLEMOUSE':
-            return {'PASS_THROUGH'}
-        return {'RUNNING_MODAL'}
+class LV_OT_drag(Sticker, bpy.types.Operator):
+    bl_idname = 'lv.drag'
+    bl_label = 'Drag the decal box'
+    bl_description = 'Inside the box: move. Corners: size. Sides: stretch. Round handle: turn'
+    bl_options = {'REGISTER', 'UNDO', 'BLOCKING', 'INTERNAL'}
+    part: EnumProperty(items=[(p, p, '') for p in overlay.PARTS], options={'SKIP_SAVE'})
 
     def invoke(self, c, e):
         if not c.area or c.area.type != 'VIEW_3D':
             return {'CANCELLED'}
-        self.car = car.get()
-        self.window = next(r for r in c.area.regions if r.type == 'WINDOW')
+        self.region = next(r for r in c.area.regions if r.type == 'WINDOW')
         self.view = c.area.spaces.active.region_3d
-        d = lv(c).active()
-        lv(c).on = True
-        self.keep = (d.sx, d.sy, .5 - d.tx, .5 - d.ty, d.rot, d.panels, d.all_body)
-        m, t = now_at(d, self.car)
-        self.turn, self.mir = car.reading(self.car, t, d.uvset, m) if t is not None else (0., False)
-        if abs((self.turn + 180) % 360 - 180) < 3:          # small tilts belong to the old spot
-            self.turn = 0.
-        self.where = 'Point at the car'
+        d, self.car = lv(c).active(), car.get()
+        b = overlay.box_of(c.scene)
+        if b is None:
+            return {'CANCELLED'}
+        self.box, self.moved = b, False
+        self.keep = (d.sx, d.sy, .5 - d.tx, .5 - d.ty, d.rot, d.panels)
+        self.turn, self.mir = car.reading(self.car, b.t, d.uvset, d.matrix())
+        self.old = self.xy = np.array([e.mouse_x - self.region.x, e.mouse_y - self.region.y], float)
+        self.off = overlay.flat(self.region, self.view, b.c) - self.xy
+        self.first = self.on_plane(self.xy)
+        # panels picked by hand stay as they are; panels picked by the add-on follow the decal
+        self.auto = lv(c).auto_panels and (not d.panels or set(panels_for(d, self.car, b.t, b.c)) == set(d.panel_list()))
         c.window_manager.modal_handler_add(self)
+        self.say(c)
         return {'RUNNING_MODAL'}
+
+    def on_plane(self, xy):
+        """Mouse position measured in the box: (1, 1) is its top right corner."""
+        b = self.box
+        o = np.array(view3d_utils.region_2d_to_origin_3d(self.region, self.view, xy))
+        v = np.array(view3d_utils.region_2d_to_vector_3d(self.region, self.view, xy))
+        s = v @ b.n
+        if abs(s) < 1e-4:
+            return None
+        p = o + v * ((b.c - o) @ b.n / s) - b.c
+        return np.linalg.lstsq(np.stack([b.x, b.y], 1), p, rcond=None)[0]
+
+    def say(self, c):
+        d, b = lv(c).active(), overlay.box_of(c.scene)
+        if b:
+            turn = car.reading(self.car, b.t, d.uvset, d.matrix())[0]
+            c.area.header_text_set('%s   |   %.1f x %.1f cm   |   %.1f\N{DEGREE SIGN}   |   Shift: slower%s   Esc: cancel' % (car.panel_name(int(self.car.panel[b.t])), 200 * np.linalg.norm(b.x), 200 * np.linalg.norm(b.y), (turn + 180) % 360 - 180, '   Ctrl: steps of 15\N{DEGREE SIGN}' if self.part == 'TURN' else ''))
+
+    def step(self, c, e):
+        d, k, b = lv(c).active(), self.car, self.box
+        now = np.array([e.mouse_x - self.region.x, e.mouse_y - self.region.y], float)
+        self.xy, self.old = self.xy + (now - self.old) * (.2 if e.shift else 1), now
+        if self.part == 'MOVE':
+            at = self.xy + self.off
+            hit = k.ray(view3d_utils.region_2d_to_origin_3d(self.region, self.view, at), view3d_utils.region_2d_to_vector_3d(self.region, self.view, at), d.uvset)
+            if hit:
+                slide(d, k, hit[0], hit[1], self.turn, self.mir)
+        else:
+            p, q = self.on_plane(self.xy), self.first
+            if p is None or q is None:
+                return
+            if self.part == 'TURN':
+                lx, ly = np.linalg.norm(b.x), np.linalg.norm(b.y)
+                a = math.degrees(math.atan2(q[1] * ly, q[0] * lx) - math.atan2(p[1] * ly, p[0] * lx)) * (-1 if b.mirrored else 1)
+                t = self.turn + a
+                if e.ctrl:
+                    t = round(t / 15) * 15
+                rot, f = car.upright(k, b.t, d.uvset, t, self.mir)
+                d.place(f * abs(d.sx), abs(d.sy), *self.keep[2:4], rot)
+            else:
+                fx = fy = 1.
+                if self.part in overlay.CORNERS:
+                    s = np.array(overlay.CORNERS[self.part]) * [np.linalg.norm(b.x), np.linalg.norm(b.y)] ** np.array(2)
+                    fx = fy = (p @ s) / (q @ s)             # along the diagonal of the box
+                elif self.part in 'EW':
+                    fx = p[0] / q[0]
+                else:
+                    fy = p[1] / q[1]
+                fx, fy = max(fx, .02), max(fy, .02)
+                d.place(self.keep[0] / fx, self.keep[1] / fy, *self.keep[2:5])
+        ids = d.panel_list()
+        t = k.at(d.matrix(), d.uvset, None)
+        if self.auto or lv(c).auto_panels and self.part == 'MOVE' and int(k.panel[t]) not in ids:
+            choose_panels(d, k, t, k.point(t, d.uvset, d.matrix()[4:6]))
+        self.moved = True
+
+    def modal(self, c, e):
+        d = lv(c).active()
+        if d is None:
+            return self.done(c, {'CANCELLED'})
+        if e.type in {'ESC', 'RIGHTMOUSE'} and e.value == 'PRESS':
+            d.panels = self.keep[5]
+            d.place(*self.keep[:5])
+            return self.done(c, {'CANCELLED'})
+        if e.type == 'LEFTMOUSE' and e.value == 'RELEASE' or e.type == 'RET':
+            return self.done(c, {'FINISHED'} if self.moved else {'CANCELLED'})
+        if e.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'} and e.type == 'MOUSEMOVE':
+            self.step(c, e)
+            self.say(c)
+            c.area.tag_redraw()
+        return {'RUNNING_MODAL'}
+
+    def done(self, c, r):
+        c.area.header_text_set(None)
+        c.area.tag_redraw()
+        return r
+
+
+class LV_OT_look(Sticker, bpy.types.Operator):
+    bl_idname = 'lv.look'
+    bl_label = 'Look at it'
+    bl_description = 'Turn the view to the selected decal'
+    bl_options = {'REGISTER'}
+
+    def execute(self, c):
+        return {'FINISHED'} if look_at(c) else {'CANCELLED'}
+
+
+class LV_OT_here(Sticker, bpy.types.Operator):
+    bl_idname = 'lv.here'
+    bl_label = 'Bring it here'
+    bl_description = 'Move the selected decal to the middle of what you are looking at, reading upright'
+
+    def execute(self, c):
+        k, d = car.get(), lv(c).active()
+        h = view_middle(c, k, d.uvset)
+        if h is None:
+            self.report({'WARNING'}, 'Point the view at the car first')
+            return {'CANCELLED'}
+        t = now_at(d, k)[1]
+        put(d, k, h[0], h[1], 0., car.reading(k, t, d.uvset, d.matrix())[1] if t is not None else False)
+        return {'FINISHED'}
 
 
 class LV_OT_copy_side(Sticker, bpy.types.Operator):
@@ -770,6 +954,9 @@ class LV_OT_build(bpy.types.Operator):
             q.label(text=p.why, icon='CANCEL')
         else:
             q.label(text='Fits: %d of %d slots used' % (len(p.pairs), p.total), icon='CHECKMARK')
+        w = library.number_text(library.livery(int(self.livery)))
+        if w:
+            q.label(text=w + '. It stays: the game writes it, it is not a decal', icon='INFO')
         for t in (tell + p.tell)[:8]:
             q.label(text=t, icon='ERROR')
         o.prop(self, 'route')
@@ -846,4 +1033,4 @@ class LV_OT_stores(bpy.types.Operator):
         o.label(text='The game folder is only read. Blender stops responding until the copy is done.')
 
 
-CLASSES = (LV_OT_launcher_folder, LV_OT_stores, LV_OT_game_folder, LV_OT_build, LV_OT_start, LV_OT_blank, LV_OT_add_png, LV_OT_add_wrap, LV_FH_drop, LV_OT_add_game, LV_OT_move, LV_OT_duplicate, LV_OT_delete, LV_OT_replace, LV_OT_reload, LV_OT_nudge, LV_OT_rotate, LV_OT_flip, LV_OT_place, LV_OT_copy_side, LV_OT_panels, LV_OT_save, LV_OT_open, LV_OT_sheet, LV_OT_template, LV_OT_export)
+CLASSES = (LV_OT_launcher_folder, LV_OT_stores, LV_OT_game_folder, LV_OT_build, LV_OT_start, LV_OT_blank, LV_OT_add_png, LV_OT_add_wrap, LV_FH_drop, LV_OT_add_game, LV_OT_move, LV_OT_duplicate, LV_OT_delete, LV_OT_replace, LV_OT_reload, LV_OT_nudge, LV_OT_rotate, LV_OT_flip, LV_OT_drag, LV_OT_look, LV_OT_here, LV_OT_browse, LV_OT_page, LV_OT_copy_side, LV_OT_panels, LV_OT_save, LV_OT_open, LV_OT_sheet, LV_OT_template, LV_OT_export)

@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "vice_vinyl"
-version = "0.3.0"
+version = "0.4.0"
 name = "ViceVinyl"
 tagline = "Place decals on GTA VI vehicles and export the livery"
 maintainer = "ViceVinyl contributors"

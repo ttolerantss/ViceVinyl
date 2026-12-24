@@ -154,9 +154,20 @@ def panel_mask(maps, ids, n):
     return m
 
 
+def look(h, u, v):
+    """Smooth lookup in a mask (square, 0..1) at sheet positions. Nothing outside the sheet."""
+    n = h.shape[0]
+    x, y = np.clip(u * n - .5, 0, n - 1), np.clip(v * n - .5, 0, n - 1)
+    x0, y0 = x.astype(np.int32), y.astype(np.int32)
+    x1, y1 = np.minimum(x0 + 1, n - 1), np.minimum(y0 + 1, n - 1)
+    fx, fy = x - x0, y - y0
+    q = (h[y0, x0] * (1 - fx) + h[y0, x1] * fx) * (1 - fy) + (h[y1, x0] * (1 - fx) + h[y1, x1] * fx) * fy
+    return np.where((u < 0) | (u > 1) | (v < 0) | (v > 1), 0, q).astype(np.float32)
+
+
 def paint(decals, n, maps, band=512):
     """Yield uint8 rows of the flat sheet. decals bottom to top: dicts with
-    pixels (uint8 h,w,4 straight, top row first), m (matrix), tint, colours, opacity, panels (set or None = all)."""
+    pixels (uint8 h,w,4 straight, top row first), m (matrix), tint, colours, opacity, panels (set or None = all), hide (mask or None)."""
     jobs = []
     for d in decals:
         p = d['pixels'].astype(np.float32) / 255
@@ -189,6 +200,8 @@ def paint(decals, n, maps, band=512):
             if not k.any():
                 continue
             rgb, al = ink(sample(p, a[k], b[k]), d['tint'], d['colours'], d['opacity'])
+            if d.get('hide') is not None:
+                al = al * (1 - look(d['hide'], u[k], v[k])[:, None])
             o = out[t0 - y0:t1 - y0, x0:x1]
             o[k] = np.concatenate([rgb * al, al], 1) + o[k] * (1 - al)
         a = out[..., 3:]

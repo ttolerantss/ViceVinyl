@@ -33,7 +33,7 @@ def ours(u):
     j = []
     for d in V.data.stack(s):
         if d.visible and d.opacity > 0 and d.uvset == u:
-            j.append(dict(pixels=V.nodes.pixels(d.image), m=d.matrix(), tint=d.tint, colours=[tuple(d.col_r), tuple(d.col_g), tuple(d.col_b)], opacity=d.opacity, panels=[p for p in maps[3] if p < 128 and p not in C.GLASS] if d.all_body else d.panel_list()))
+            j.append(dict(pixels=V.nodes.pixels(d.image), m=d.matrix(), tint=d.tint, colours=[tuple(d.col_r), tuple(d.col_g), tuple(d.col_b)], opacity=d.opacity, panels=[p for p in maps[3] if p < 128 and p not in C.GLASS] if d.all_body else d.panel_list(), hide=V.masks.hide(s, d)))
     return np.concatenate(list(C.paint(j, N, maps[u])))
 KEYS = {int(x['sticker']['textureHash64'], 16) for l in LIB['liveries'] for x in l['decals'] if x['sticker'] and x['sticker'].get('textureHash64')}
 def same(name, folder, n, most):
@@ -64,6 +64,10 @@ if part == 'own':
     O.blank(); O.add_png(filepath=A); P, art, _ = B.plans(s)
     try: B.write(P[2], art, GAME, join(GAME, 'x'), 'x', 'VISE'); raise SystemExit('should refuse the game folder')
     except ValueError as x: print('refused:', x)
+if part == 'mask':                    # a mask over the plastic trim and one over a round spot, on both sides
+    k = V.car.get(); T, M = V.masktools, V.masks; a = np.zeros((M.SIZE,) * 2, bool); g = np.flatnonzero(np.isin(k.panel, (24, 32)) & k.usable); m = min(np.unique(k.mat[g]), key=lambda x: k.area[g][k.mat[g] == x].sum()); T.fill(a, k, np.flatnonzero(k.usable & (k.mat == m)), True)
+    O.blank(); O.add_png(filepath=own(512, 512, lambda q, x, y: q.__setitem__(slice(None), np.stack([x // 2, y // 2, 0 * x + 90, 0 * x + 255], -1)), 'plate')); d = L.active(); d.width *= 2.2; O.panels(mode='AUTO'); q, t = V.ops.now_at(d, k); p = k.point(t, 3, q[4:6]); [T.dab(a, k, p * f, k.N[t] * f, .15, True) for f in (np.ones(3), T.FLIP)]; O.mask_add(); L.active_mask().bits = M.pack(M.grow(a, k)); O.copy_side(readable=False)
+    x = ours(3); f, n = build('mask'); same('mask', f, n, .03); assert len([y for y in files_in(f) if y.endswith('.dgtex')]) == 1, 'both sides should share one image'; L.active_mask().on = False; y = ours(3); print('masked away: %d of %d pixels' % ((y[..., 3] > x[..., 3]).sum(), (y[..., 3] > 0).sum())); assert (y[..., 3] > x[..., 3]).sum() > 20000
 if part == 'wrap':
     O.blank(); W = own(2048, 2048, lambda q, x, y: q.__setitem__(slice(None), np.stack([x // 8, y // 8, ((x // 128 + y // 128) % 2) * 200, 0 * x + 255], -1)), 'body'); O.add_wrap(filepath=W); A = own(512, 512, ring, 'ring'); O.add_png(filepath=A); f, n = build('wrap'); same('wrap', f, n, .08)      # a wrap gets few pixels, so its edges are soft
 if part == 'store':

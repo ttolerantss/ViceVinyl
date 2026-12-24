@@ -33,6 +33,55 @@ class One(Child):
         return car.host_group() is not None and c.scene.livery.active() is not None
 
 
+class LV_MT_add(bpy.types.Menu):
+    bl_idname = 'LV_MT_add'
+    bl_label = 'Add decal'
+
+    def draw(self, c):
+        o = self.layout
+        o.operator_context = 'INVOKE_DEFAULT'
+        o.operator('lv.browse', text='Game decal...', icon='ASSET_MANAGER')
+        o.operator('lv.add_png', text='My own image...', icon='IMAGE_DATA')
+        o.operator('lv.add_wrap', text='Full wrap...', icon='MATCLOTH')
+
+
+def draw_decals(o, c, columns, rows):
+    """The game's decals as a page of pictures. Clicking a name adds it."""
+    L, d = c.scene.livery, library.get()
+    r = o.row(align=True)
+    r.prop(L, 'lib_search', text='', icon='VIEWZOOM')
+    if columns > 4:
+        r.prop(L, 'lib_from', text='')
+        o.row(align=True).prop(L, 'lib_kind', expand=True)
+    else:
+        r = o.row(align=True)
+        r.prop(L, 'lib_kind', text='')
+        r.prop(L, 'lib_from', text='')
+    o.row(align=True).prop(L, 'lib_spot', expand=True)
+    K = library.found(L)
+    n = columns * rows
+    last = max(0, (len(K) - 1) // n)
+    page = min(L.lib_page, last)
+    g = o.grid_flow(row_major=True, columns=columns, even_columns=True, even_rows=True, align=False)
+    for k in K[page * n:page * n + n]:
+        s = d['stickers'][k]
+        q = g.box().column(align=True)
+        q.template_icon(library.icon(s['preview']), scale=5)
+        q.operator('lv.add_game', text=s['name']).sticker = k
+    if not K:
+        o.label(text='Nothing matches. Try fewer words', icon='INFO')
+    r = o.row(align=True)
+    q = r.row(align=True)
+    q.enabled = page > 0
+    q.operator('lv.page', text='', icon='TRIA_LEFT').to = page - 1
+    q = r.row()
+    q.alignment = 'CENTER'
+    q.label(text='%d to %d of %d' % (page * n + 1, min(page * n + n, len(K)), len(K)) if K else '0')
+    q = r.row(align=True)
+    q.enabled = page < last
+    q.operator('lv.page', text='', icon='TRIA_RIGHT').to = page + 1
+
+
 class LV_PT_main(Base, bpy.types.Panel):
     bl_label = TAB
 
@@ -46,16 +95,16 @@ class LV_PT_main(Base, bpy.types.Panel):
         r = o.row()
         r.template_list('LV_UL_decals', '', L, 'decals', L, 'index', rows=7)
         q = r.column(align=True)
-        q.operator('lv.add_png', text='', icon='ADD')
+        q.menu('LV_MT_add', text='', icon='ADD')
         q.operator('lv.delete', text='', icon='REMOVE')
         q.separator()
         q.operator('lv.move', text='', icon='TRIA_UP').d = -1
         q.operator('lv.move', text='', icon='TRIA_DOWN').d = 1
         q.separator()
         q.operator('lv.duplicate', text='', icon='DUPLICATE')
-        r = o.column(align=True)
-        r.operator('lv.add_png', icon='IMAGE_DATA')
-        r.operator('lv.add_wrap', icon='MATCLOTH')
+        r = o.row()
+        r.scale_y = 1.4
+        r.menu('LV_MT_add', text='Add decal', icon='ADD')
 
 
 class LV_PT_start(Child, bpy.types.Panel):
@@ -67,6 +116,9 @@ class LV_PT_start(Child, bpy.types.Panel):
         if library.get():
             o.prop(L, 'start', text='')
             o.prop(L, 'fit')
+            t = library.number_text(library.livery(int(L.start or 0)))
+            if t:
+                o.label(text=t, icon='INFO')
             o.operator('lv.start', icon='IMPORT')
         else:
             o.label(text='No game decals next to this file', icon='INFO')
@@ -82,16 +134,9 @@ class LV_PT_library(Child, bpy.types.Panel):
         return car.host_group() is not None and library.get() is not None
 
     def draw(self, c):
-        o, L = self.layout, c.scene.livery
-        o.prop(L, 'lib_from', text='')
-        o.prop(L, 'lib_search', text='', icon='VIEWZOOM')
-        o.template_icon_view(L, 'lib_pick', show_labels=True, scale=7)
-        s = library.get()['stickers'].get(L.lib_pick)
-        o.label(text=s['name'] if s else 'Nothing found')
-        o.prop(L, 'lib_use', text='')
-        q = o.column(align=True)
-        q.operator('lv.add_game', text="Add at the game's position", icon='ADD').mouse = False
-        q.operator('lv.add_game', text='Add and place with the mouse', icon='RESTRICT_SELECT_OFF').mouse = True
+        self.layout.operator('lv.browse', text='Open the big view', icon='FULLSCREEN_ENTER')
+        w = c.region.width / c.preferences.system.ui_scale
+        draw_decals(self.layout, c, max(2, min(4, int(w / 115))), 4)
 
 
 class LV_PT_place(One, bpy.types.Panel):
@@ -104,9 +149,11 @@ class LV_PT_place(One, bpy.types.Panel):
             o.label(text='Full wrap: always covers the whole car', icon='INFO')
             o.prop(d, 'opacity', slider=True)
             return
-        r = o.row()
-        r.scale_y = 1.4
-        r.operator('lv.place', icon='RESTRICT_SELECT_OFF')
+        r = o.row(align=True)
+        r.scale_y = 1.3
+        r.operator('lv.look', icon='HIDE_OFF')
+        r.operator('lv.here', icon='PIVOT_CURSOR')
+        o.prop(L, 'show_box')
         r = o.row()
         q = r.column(align=True)
         for row in ((None, (0, 1, 'TRIA_UP'), None), ((-1, 0, 'TRIA_LEFT'), None, (1, 0, 'TRIA_RIGHT')), (None, (0, -1, 'TRIA_DOWN'), None)):
@@ -173,6 +220,55 @@ class LV_PT_panels(One, bpy.types.Panel):
                     p.mode, p.ids = 'TOGGLE', str(i)
 
 
+class LV_UL_masks(bpy.types.UIList):
+    def draw_item(self, c, o, L, m, icon, active, prop, index=0, flt=0):
+        r = o.row(align=True)
+        r.prop(m, 'on', text='', emboss=False, icon='CHECKBOX_HLT' if m.on else 'CHECKBOX_DEHLT')
+        r.prop(m, 'name', text='', emboss=False)
+        if not m.bits:
+            r.label(text='empty')
+
+
+class LV_PT_masks(Child, bpy.types.Panel):
+    bl_label = 'Masks'
+
+    def draw(self, c):
+        o, L = self.layout, c.scene.livery
+        if not len(L.masks):
+            o.label(text='Keep decals off trim, pillars or any area')
+        else:
+            r = o.row()
+            r.template_list('LV_UL_masks', '', L, 'masks', L, 'mask_index', rows=3)
+            q = r.column(align=True)
+            q.operator('lv.mask_add', text='', icon='ADD')
+            q.operator('lv.mask_delete', text='', icon='REMOVE')
+        q = o.column(align=True)
+        q.scale_y = 1.2
+        q.operator('lv.mask_pick', icon='RESTRICT_SELECT_OFF')
+        q.operator('lv.mask_brush', icon='BRUSH_DATA')
+        q.operator('lv.mask_shape', icon='MESH_DATA')
+        if c.mode == 'EDIT_MESH':
+            q.operator('lv.mask_faces', icon='FACESEL')
+        o.prop(L, 'mask_both')
+        o.prop(L, 'mask_size')
+        m = L.active_mask()
+        if not m:
+            return
+        r = o.row(align=True)
+        r.prop(L, 'show_mask', toggle=True)
+        r.prop(m, 'invert', toggle=True, text='Show only inside')
+        d = L.active()
+        if d:
+            b = o.box().column(align=True)
+            b.label(text='Cuts these decals')
+            on = d.uses(m.uid)
+            b.operator('lv.mask_use', text='Selected: ' + d.name, icon='CHECKBOX_HLT' if on else 'CHECKBOX_DEHLT', depress=on).mode = 'TOGGLE'
+            r = b.row(align=True)
+            r.operator('lv.mask_use', text='Every decal').mode = 'ALL'
+            r.operator('lv.mask_use', text='Only this one').mode = 'ONLY'
+        o.operator('lv.mask_clear', icon='X')
+
+
 class LV_PT_look(One, bpy.types.Panel):
     bl_label = 'Image and colours'
 
@@ -230,4 +326,4 @@ class LV_PT_files(Child, bpy.types.Panel):
         o.operator('lv.stores', icon='COPYDOWN')
 
 
-CLASSES = (LV_UL_decals, LV_PT_main, LV_PT_start, LV_PT_library, LV_PT_place, LV_PT_panels, LV_PT_look, LV_PT_files)
+CLASSES = (LV_UL_decals, LV_UL_masks, LV_MT_add, LV_PT_main, LV_PT_start, LV_PT_library, LV_PT_place, LV_PT_panels, LV_PT_masks, LV_PT_look, LV_PT_files)
