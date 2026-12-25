@@ -2,6 +2,13 @@
 """ViceVinyl: place decals on GTA VI vehicles in Blender and export the livery."""
 import bpy
 from bpy.app.handlers import persistent
+import sys
+
+# Updating the add-on while Blender is open: Blender runs this file again but keeps the old parts in memory.
+for _name in [n for n in sys.modules if n.startswith(__name__ + '.')]:
+    globals().pop(_name[len(__name__) + 1:].split('.')[0], None)
+    del sys.modules[_name]
+
 from . import build, car, core, data, files, game, library, masks, masktools, nodes, ops, overlay, setup, ui
 
 CLASSES = (data.LV_Mask, data.LV_Decal, data.LV_Livery) + ops.CLASSES + masktools.CLASSES + overlay.CLASSES + ui.CLASSES + setup.CLASSES
