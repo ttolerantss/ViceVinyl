@@ -1,7 +1,7 @@
 ![ViceVinyl](images/header.webp)
 
 <p align="center">
-  <a href="https://github.com/ttolerantss/ViceVinyl/tree/main/dist"><img src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fttolerantss%2FViceVinyl%2Fmain%2Fvice_vinyl%2Fblender_manifest.toml&amp;query=%24.version&amp;prefix=v&amp;style=flat-square&amp;label=version&amp;color=e8112d&amp;labelColor=050505" alt="Version"></a>
+  <a href="https://github.com/ttolerantss/ViceVinyl/commits/main"><img src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fttolerantss%2FViceVinyl%2Fmain%2Fvice_vinyl%2Fblender_manifest.toml&amp;query=%24.version&amp;prefix=v&amp;style=flat-square&amp;label=version&amp;color=e8112d&amp;labelColor=050505" alt="Version"></a>
   <a href="#install"><img src="https://img.shields.io/badge/Blender-5.1%2B-8a1a7a?style=flat-square&amp;labelColor=050505" alt="Blender 5.1 or newer"></a>
   <a href="#limits"><img src="https://img.shields.io/badge/GTA%20VI-1.0.2.1-1a2cff?style=flat-square&amp;labelColor=050505" alt="GTA VI 1.0.2.1"></a>
   <a href="#limits"><img src="https://img.shields.io/badge/status-early%20version-1e9bf0?style=flat-square&amp;labelColor=050505" alt="Status: early version"></a>
