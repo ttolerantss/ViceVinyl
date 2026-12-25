@@ -63,6 +63,18 @@ Hold Shift to go slower, press Esc while dragging to put it back. The top of the
 
 Every decal is drawn from its own pixels, so a small badge stays sharp.
 
+## Part of a panel, for one decal
+
+Under **Where it may show**, *Only parts of a panel* gives the selected decal its own area. Other decals are not affected.
+
+- **Draw a shape**: click points around an area and click the first point to close it. *Cut out* makes a hole, for example in the middle of a door. *Show here* does the opposite: the decal shows only inside. This gives the cleanest edges.
+- **Paint faces**: drag over the faces of the car to cut them out, or to choose where the decal shows. Hold Ctrl for the opposite.
+- **Select faces**: opens the bodywork in Blender's Edit Mode, so you can use its own selection tools (box, circle, linked). Then press *Show only on these*, *Add these* or *Cut these out*, and *Done*. Only select there: moving anything changes the car's shape.
+
+Red marks where the decal does not show while you work. Press Enter to keep it, Esc to cancel. **Whole panels again** removes the area.
+
+The area belongs to the car, so it stays in place when you move the decal. **Copy to other side** takes it along. It also appears in the list of masks, where the brush can refine it, and it counts towards the 12 masks. The game's cars are made of triangles, often long and thin ones, so an edge that follows faces can look jagged. Use a shape for a neat edge.
+
 ## Masks
 
 A panel often includes more than paint: plastic trim, window frames, a pillar that belongs to the wing. A mask keeps decals off any area you like.
@@ -147,6 +159,7 @@ Background Blender, with a vehicle file of your own that has a `livery_library` 
 blender -b --factory-startup car.blend -P tests/test_controls.py -- output_folder
 blender -b --factory-startup car.blend -P tests/test_prepare.py
 blender -b --factory-startup car.blend -P tests/test_masks.py -- output_folder
+blender -b --factory-startup car.blend -P tests/test_areas.py -- output_folder
 blender -b --factory-startup car.blend -P tests/test_build.py -- output_folder game_folder game|own|wrap|mask|store|copy
 blender -b --factory-startup -P tests/test_game.py -- game_folder livery_library output_folder places|read|encode|store
 ```

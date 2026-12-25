@@ -3,9 +3,9 @@ import math
 import time
 import bpy
 import numpy as np
-from bpy.props import EnumProperty
+from bpy.props import BoolProperty, EnumProperty
 from bpy_extras import view3d_utils
-from . import car, data, masks, overlay
+from . import car, core, data, masks, overlay
 
 FLIP = np.array([-1., 1, 1])
 RED = (1, .05, .1, .55)
@@ -87,7 +87,7 @@ def project(M, w, h, p):
 
 
 def shape(a, k, poly, M, w, h, eye, ahead, flip, value):
-    """Fill what can be seen inside a shape drawn on the screen. flip: the mirror image of it."""
+    """Fill what can be seen inside a shape drawn on the screen. flip: the mirror image of it. -> triangles with their middle in it"""
     f = FLIP if flip else np.ones(3)
     i = np.flatnonzero(k.usable)
     to = (eye - k.C[i] * f) if eye is not None else np.repeat(-ahead[None], len(i), 0)
@@ -107,6 +107,196 @@ def shape(a, k, poly, M, w, h, eye, ahead, flip, value):
                 seen.append(t)
                 break
     fill(a, k, seen, value, lambda p: inside(poly, project(M, w, h, p * f)))
+    seen = np.array(seen, int)
+    return seen[inside(poly, project(M, w, h, k.C[seen] * f))]
+
+
+# ---- the area of one decal
+def picked(c, k):
+    """Triangles of the faces selected in Edit Mode. Leaves Edit Mode for a moment: only then the selection can be read."""
+    obs = {o.name for o in c.objects_in_mode}
+    bpy.ops.object.mode_set(mode='OBJECT')
+    t = []
+    for i, n in enumerate(k.names):
+        if n in obs:
+            me = bpy.data.objects[n].data
+            s = np.empty(len(me.polygons), bool)
+            me.polygons.foreach_get('select', s)
+            j = np.flatnonzero(k.obj == i)
+            t.append(j[s[k.poly[j]]])
+    return usable(k, np.concatenate(t)) if t else np.empty(0, int)
+
+
+def own_area(L, d, only):
+    """The mask with this decal's own area, made if needed -> (mask, is it new) or None if there is no room.
+    only: a new one starts with nothing allowed, else with everything. Shared with another decal: gets its own copy."""
+    m = L.area_of(d)
+    shared = m is not None and any(x.area == m.uid and x.as_pointer() != d.as_pointer() for x in L.decals)
+    if m is not None and not shared:
+        L.mask_index = next(i for i, x in enumerate(L.masks) if x.uid == m.uid)
+        return m, False
+    if len(L.masks) >= masks.MOST:
+        return None
+    old = (m.bits, m.invert, m.on) if m is not None else ('', only, True)
+    with data.hold():
+        m = new_mask(L)
+        m.name, m.own = 'Area: ' + d.name, True
+        m.bits, m.invert, m.on = old
+        d.area = m.uid
+    return m, True
+
+
+def tidy(a, k):
+    return masks.grow(a & ~k.gaps(masks.SIZE), k)
+
+
+def allow(d, k, tris):
+    """Switch on the panels these triangles are on."""
+    now = d.panel_list()
+    new = sorted(set(k.panel[tris].tolist()) - set(now))
+    if new and not d.all_body:
+        d.set_panels(now + new)
+
+
+def mirror_area(L, d, k):
+    """After a copy to the other side: the area it shares with the first decal gets the same shape there."""
+    m = L.area_of(d)
+    if m is None:
+        return
+    a, new = masks.area(m), masks.area(m).copy()
+    h = a.astype(np.float32)
+    tris = np.flatnonzero(k.usable & (np.isin(k.panel, d.panel_list()) if not d.all_body else True))
+    twin = np.full(len(k.P), -1)
+    for t in tris:
+        w = twin_of(k, t, k.C[t])
+        if w:
+            twin[t] = w[0]
+    tris = tris[twin[tris] >= 0]
+    for t, y, x, w in k.raster(tris, 3, masks.SIZE):
+        j = twin[t]
+        p, A = (w[:, :, None] * k.P[t]).sum(1) * FLIP, k.P[j]
+        e, f, g = A[:, 1] - A[:, 0], A[:, 2] - A[:, 0], p - A[:, 0]
+        ee, ef, ff, ge, gf = ((q * r).sum(1) for q, r in ((e, e), (e, f), (f, f), (g, e), (g, f)))
+        det = np.maximum(ee * ff - ef * ef, 1e-18)
+        b, c = ((ff * ge - ef * gf) / det).clip(-1, 2), ((ee * gf - ef * ge) / det).clip(-1, 2)
+        uv = (np.stack([1 - b - c, b, c], 1)[:, :, None] * k.uv[3][j]).sum(1)
+        new[y, x] |= core.look(h, uv[:, 0], uv[:, 1]) > .5
+    m.bits = masks.pack(tidy(new, k))
+
+
+class Area:
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, c):
+        return car.host_group() is not None and lv(c).active() is not None
+
+
+class LV_OT_area_edit(Area, bpy.types.Operator):
+    bl_idname = 'lv.area_edit'
+    bl_label = 'Select faces'
+    bl_description = "Open the bodywork in Blender's Edit Mode, to select faces with its own tools (box, circle, linked...)"
+
+    @classmethod
+    def poll(cls, c):
+        return super().poll(c) and c.mode == 'OBJECT'
+
+    def execute(self, c):
+        k = car.get()
+        obs = [bpy.data.objects[n] for i, n in enumerate(k.names) if (k.usable & (k.obj == i)).any()]
+        obs = [o for o in obs if o.visible_get() and not o.hide_select and o.library is None]
+        if not obs:
+            self.report({'WARNING'}, 'The bodywork is hidden or cannot be selected')
+            return {'CANCELLED'}
+        bpy.ops.object.select_all(action='DESELECT')
+        for o in obs:
+            o.select_set(True)
+        c.view_layer.objects.active = obs[0]
+        bpy.ops.object.mode_set(mode='EDIT')
+        c.tool_settings.mesh_select_mode = (False, False, True)
+        bpy.ops.mesh.select_all(action='DESELECT')
+        lv(c).on = True
+        return {'FINISHED'}
+
+
+class LV_OT_area_done(bpy.types.Operator):
+    bl_idname = 'lv.area_done'
+    bl_label = 'Done'
+    bl_description = 'Leave Edit Mode'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, c):
+        return c.mode == 'EDIT_MESH'
+
+    def execute(self, c):
+        bpy.ops.object.mode_set(mode='OBJECT')
+        bpy.ops.object.select_all(action='DESELECT')
+        return {'FINISHED'}
+
+
+class LV_OT_area_faces(Area, bpy.types.Operator):
+    bl_idname = 'lv.area_faces'
+    bl_label = 'Use selected faces'
+    mode: EnumProperty(items=[('ONLY', 'Show only on these', ''), ('ADD', 'Add these', ''), ('CUT', 'Cut these out', '')])
+
+    @classmethod
+    def poll(cls, c):
+        if c.mode != 'EDIT_MESH':
+            cls.poll_message_set('Press "Select faces" first')
+            return False
+        return super().poll(c)
+
+    @classmethod
+    def description(cls, c, p):
+        return {'ONLY': 'The selected decal shows on these faces and nowhere else', 'ADD': 'The selected decal may also show on these faces', 'CUT': 'The selected decal does not show on these faces'}[p.mode]
+
+    def execute(self, c):
+        L, k = lv(c), car.get()
+        d, t, why, n = L.active(), picked(c, k), '', 0
+        if not len(t):
+            why = 'Select some faces that can carry a decal first'
+        elif self.mode != 'ADD' or L.area_of(d) is not None:
+            r = own_area(L, d, self.mode == 'ONLY')
+            if r is None:
+                why = 'There is room for %d masks and areas. Delete one first' % masks.MOST
+            else:
+                m = r[0]
+                a = np.zeros((masks.SIZE,) * 2, bool) if self.mode == 'ONLY' else masks.area(m).copy()
+                with data.hold():
+                    if self.mode == 'ONLY':
+                        m.invert = True
+                    fill(a, k, t, (self.mode != 'CUT') == m.invert)
+                    m.on, m.bits = True, masks.pack(tidy(a, k))
+        if not why:
+            n = len(t)
+            if self.mode == 'ONLY' and not d.all_body:
+                d.set_panels(sorted(set(k.panel[t].tolist())))
+            elif self.mode == 'ADD':
+                allow(d, k, t)
+        bpy.ops.object.mode_set(mode='EDIT')
+        if n:
+            bpy.ops.mesh.select_all(action='DESELECT')
+        data.redraw(c.scene)
+        if why:
+            self.report({'WARNING'}, why)
+            return {'CANCELLED'}
+        self.report({'INFO'}, '%s: %d faces' % (d.name, n))
+        return {'FINISHED'}
+
+
+class LV_OT_area_clear(Area, bpy.types.Operator):
+    bl_idname = 'lv.area_clear'
+    bl_label = 'Whole panels again'
+    bl_description = "Forget this decal's own area"
+
+    def execute(self, c):
+        L = lv(c)
+        with data.hold():
+            L.active().area = 0
+            L.drop_areas()
+        data.redraw(c.scene)
+        return {'FINISHED'}
 
 
 # ---- list
@@ -132,8 +322,14 @@ class LV_OT_mask_delete(Need, bpy.types.Operator):
 
     def execute(self, c):
         L = lv(c)
-        L.masks.remove(L.mask_index)
-        L.mask_index = max(0, min(L.mask_index, len(L.masks) - 1))
+        u = L.active_mask().uid
+        with data.hold():
+            for d in L.decals:
+                if d.area == u:
+                    d.area = 0
+                d.free = ','.join(x for x in d.free.split(',') if x and x != str(u))        # the number may be used again
+            L.masks.remove(L.mask_index)
+            L.mask_index = max(0, min(L.mask_index, len(L.masks) - 1))
         data.redraw(c.scene)
         return {'FINISHED'}
 
@@ -180,19 +376,8 @@ class LV_OT_mask_faces(bpy.types.Operator):
         return car.host_group() is not None
 
     def execute(self, c):
-        L = lv(c)
-        obs = {o.name for o in c.objects_in_mode}
-        bpy.ops.object.mode_set(mode='OBJECT')
-        k = car.get()
-        t = []
-        for i, n in enumerate(k.names):
-            if n in obs:
-                me = bpy.data.objects[n].data
-                s = np.empty(len(me.polygons), bool)
-                me.polygons.foreach_get('select', s)
-                j = np.flatnonzero(k.obj == i)
-                t.append(j[s[k.poly[j]]])
-        t = usable(k, np.concatenate(t)) if t else np.empty(0, int)
+        L, k = lv(c), car.get()
+        t = picked(c, k)
         if len(t):
             m = L.active_mask() or new_mask(L)
             a = masks.area(m).copy()
@@ -359,6 +544,87 @@ class LV_OT_mask_pick(Tool, bpy.types.Operator):
             overlay.words(self.xy[0] + 16, self.xy[1] + 12, car.panel_name(int(self.k.panel[self.tris[0]])) if not self.part[0] else 'Everything of this material')
 
 
+class AreaTool(Tool):
+    """A mouse tool that works on the area of the selected decal instead of a mask."""
+
+    @classmethod
+    def poll(cls, c):
+        return car.host_group() is not None and c.mode == 'OBJECT' and lv(c).active() is not None
+
+    def invoke(self, c, e):
+        L = lv(c)
+        if not c.area or c.area.type != 'VIEW_3D':
+            return {'CANCELLED'}
+        self.d, self.was = L.index, L.active().area
+        r = own_area(L, L.active(), not self.cut)
+        if r is None:
+            self.report({'WARNING'}, 'There is room for %d masks and areas. Delete one first' % masks.MOST)
+            return {'CANCELLED'}
+        self.made, self.invert, self.added = r[1], r[0].invert, set()
+        return super().invoke(c, e)
+
+    def end(self, c, keep):
+        L = lv(c)
+        d = L.decals[self.d]
+        self.bits[:] = self.bits & ~self.k.gaps(masks.SIZE)
+        r = super().end(c, keep)
+        if keep:
+            if self.added:
+                allow(d, self.k, list(self.added))
+        elif self.made:
+            with data.hold():
+                d.area = self.was
+                L.drop_areas()
+        data.redraw(c.scene)
+        return r
+
+
+class LV_OT_area_pick(AreaTool, bpy.types.Operator):
+    bl_idname = 'lv.area_pick'
+    bl_label = 'Paint faces'
+    hint = 'Drag over faces. Red: the decal does not show there   Ctrl + drag: the opposite'
+    cut: BoolProperty(options={'SKIP_SAVE'})
+
+    @classmethod
+    def description(cls, c, p):
+        return 'Drag over faces of the car to cut them out of the selected decal' if p.cut else 'Drag over the faces of the car where the selected decal may show'
+
+    def begin(self, c):
+        self.down, self.t, self.from_ = False, None, None
+
+    def mark(self, a, b):
+        n = min(80, max(1, int(math.dist(a, b) / 3)))
+        t = {h[0] for h in (self.hit(a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n) for j in range(1, n + 1)) if h and self.k.usable[h[0]]}
+        if t:
+            fill(self.bits, self.k, list(t), self.value == self.invert)
+            if self.value:
+                self.added |= t
+
+    def event(self, c, e):
+        if e.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE', 'LEFTMOUSE'}:
+            h = None if self.outside(e) else self.hit(*self.xy)
+            t = h[0] if h and self.k.usable[h[0]] else None
+            if t != self.t:
+                self.t = t
+                overlay.state['tool'] = {'flat': self.on_top, 'solid': None if t is None else overlay.triangles(self.view, self.k, np.array([t]), (1, .75, .2, .6))}
+            if e.type == 'LEFTMOUSE':
+                self.down = e.value == 'PRESS'
+                if self.down:
+                    self.keep()
+                    self.value, self.from_ = self.cut == e.ctrl, self.xy
+                else:
+                    self.fresh(c, True)
+            if self.down:
+                self.mark(self.from_, self.xy)
+                self.from_ = self.xy
+                self.fresh(c)
+            return {'RUNNING_MODAL'}
+
+    def on_top(self, c, region, view):
+        if self.xy and self.t is not None:
+            overlay.words(self.xy[0] + 16, self.xy[1] + 12, car.panel_name(int(self.k.panel[self.t])))
+
+
 class LV_OT_mask_brush(Tool, bpy.types.Operator):
     bl_idname = 'lv.mask_brush'
     bl_label = 'Brush'
@@ -430,10 +696,17 @@ class LV_OT_mask_shape(Tool, bpy.types.Operator):
         self.keep()
         eye = np.array(v.view_matrix.inverted().translation) if v.is_perspective else None
         ahead = np.array(v.view_rotation @ overlay.Vector((0, 0, -1)))
-        for flip in (False, True) if L.mask_both else (False,):
-            shape(self.bits, self.k, self.pts, np.array(v.perspective_matrix), r.width, r.height, eye, ahead, flip, value)
+        for flip in (False, True) if self.both(c) else (False,):
+            t = shape(self.bits, self.k, self.pts, np.array(v.perspective_matrix), r.width, r.height, eye, ahead, flip, value)
+            self.filled(t, value)
         self.pts = []
         self.fresh(c, True)
+
+    def both(self, c):
+        return lv(c).mask_both
+
+    def filled(self, tris, value):
+        pass
 
     def near_first(self):
         return len(self.pts) > 2 and math.dist(self.pts[0], self.xy) < 12 * bpy.context.preferences.system.ui_scale
@@ -471,4 +744,28 @@ class LV_OT_mask_shape(Tool, bpy.types.Operator):
                 overlay.blob(q, 9 if big else 5, (1, .75, .2, 1) if big else (1, 1, 1, 1), 16)
 
 
-CLASSES = (LV_OT_mask_add, LV_OT_mask_delete, LV_OT_mask_clear, LV_OT_mask_use, LV_OT_mask_faces, LV_OT_mask_pick, LV_OT_mask_brush, LV_OT_mask_shape)
+class LV_OT_area_shape(AreaTool, LV_OT_mask_shape):
+    bl_idname = 'lv.area_shape'
+    bl_label = 'Draw a shape'
+    hint = 'Click points around the area, click the first one to close it   Ctrl while closing: the opposite   Backspace: remove the last point'
+    cut: BoolProperty(options={'SKIP_SAVE'})
+
+    @classmethod
+    def description(cls, c, p):
+        return 'Click points around a part of the car. The selected decal %s inside the shape' % ('is cut out' if p.cut else 'may show')
+
+    def both(self, c):
+        return False
+
+    def fill(self, c, value):
+        """value: False when Ctrl is held."""
+        self.show = value != self.cut
+        super().fill(c, self.show == self.invert)
+
+    def filled(self, tris, value):
+        if self.show:
+            self.added |= set(tris.tolist())
+
+
+CLASSES = (LV_OT_mask_add, LV_OT_mask_delete, LV_OT_mask_clear, LV_OT_mask_use, LV_OT_mask_faces, LV_OT_mask_pick, LV_OT_mask_brush, LV_OT_mask_shape,
+           LV_OT_area_edit, LV_OT_area_done, LV_OT_area_faces, LV_OT_area_clear, LV_OT_area_pick, LV_OT_area_shape)

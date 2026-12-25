@@ -6,7 +6,7 @@ import numpy as np
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras import view3d_utils
 from mathutils import Matrix
-from . import build, car, core, data, files, library, nodes, overlay
+from . import build, car, core, data, files, library, masktools, nodes, overlay
 
 UNDO = {'REGISTER', 'UNDO'}
 
@@ -215,6 +215,7 @@ class LV_OT_start(Any_, bpy.types.Operator):
                 s.pv_livery = q
         with data.hold():
             L.decals.clear()
+            L.drop_areas()
             L.index = 0
             for r in l['decals']:               # bottom first, so each new one goes on top
                 files.add_game(s, r, at=0)
@@ -233,7 +234,9 @@ class LV_OT_blank(Any_, bpy.types.Operator):
     bl_description = 'Remove every decal from the list'
 
     def execute(self, c):
-        lv(c).decals.clear()
+        with data.hold():
+            lv(c).decals.clear()
+            lv(c).drop_areas()
         lv(c).index = 0
         lv(c).on = True
         data.redraw(c.scene)
@@ -442,7 +445,9 @@ class LV_OT_delete(Active, bpy.types.Operator):
 
     def execute(self, c):
         L = lv(c)
-        L.decals.remove(L.index)
+        with data.hold():
+            L.decals.remove(L.index)
+            L.drop_areas()
         L.index = max(0, min(L.index, len(L.decals) - 1))
         data.redraw(c.scene)
         return {'FINISHED'}
@@ -696,6 +701,7 @@ class LV_OT_copy_side(Sticker, bpy.types.Operator):
             if not a.all_body:
                 d.set_panels(r[5])
             d.name = a.name + ' (other side)'
+            masktools.mirror_area(L, d, k)
         data.redraw(c.scene)
         if sorted(r[5]) == sorted(a.panel_list()) and abs(d.tx - a.tx) + abs(d.ty - a.ty) < .004:
             self.report({'INFO'}, 'This decal sits in the middle of the car, so the copy lies on top of it')

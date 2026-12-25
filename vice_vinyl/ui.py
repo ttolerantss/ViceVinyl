@@ -187,12 +187,44 @@ class LV_PT_place(One, bpy.types.Panel):
         r.operator('lv.copy_side', text='Mirror').readable = False
 
 
+def draw_area(o, c):
+    """Faces for one decal, finer than whole panels."""
+    L = c.scene.livery
+    d = L.active()
+    m = L.area_of(d)
+    b = o.box().column()
+    b.label(text='Only parts of a panel', icon='FACESEL')
+    if c.mode == 'EDIT_MESH':
+        b.label(text='For: ' + d.name)
+        q = b.column(align=True)
+        q.scale_y = 1.2
+        q.operator('lv.area_faces', text='Show only on these').mode = 'ONLY'
+        if m:
+            q.operator('lv.area_faces', text='Add these').mode = 'ADD'
+        q.operator('lv.area_faces', text='Cut these out').mode = 'CUT'
+        b.operator('lv.area_done', icon='CHECKMARK')
+        return
+    q = b.column(align=True)
+    q.scale_y = 1.2
+    q.operator('lv.area_edit', icon='EDITMODE_HLT')
+    for op, text, icon in (('lv.area_pick', 'Paint faces', 'BRUSH_DATA'), ('lv.area_shape', 'Draw a shape', 'MESH_DATA')):
+        b.label(text=text, icon=icon)
+        r = b.row(align=True)
+        r.scale_y = 1.2
+        r.operator(op, text='Show here').cut = False
+        r.operator(op, text='Cut out').cut = True
+    if m:
+        b.prop(m, 'on', text='Use its own area')
+        b.operator('lv.area_clear', icon='X')
+
+
 class LV_PT_panels(One, bpy.types.Panel):
     bl_label = 'Where it may show'
 
     def draw(self, c):
         o, L = self.layout, c.scene.livery
         d = L.active()
+        draw_area(o, c)
         if d.all_body:
             o.label(text='Full wrap: all paint, no glass', icon='INFO')
             return
@@ -258,7 +290,9 @@ class LV_PT_masks(Child, bpy.types.Panel):
         r.prop(L, 'show_mask', toggle=True)
         r.prop(m, 'invert', toggle=True, text='Show only inside')
         d = L.active()
-        if d:
+        if m.own:
+            o.label(text='Only for: ' + (', '.join(x.name for x in L.decals if x.area == m.uid) or 'no decal'), icon='FACESEL')
+        elif d:
             b = o.box().column(align=True)
             b.label(text='Cuts these decals')
             on = d.uses(m.uid)

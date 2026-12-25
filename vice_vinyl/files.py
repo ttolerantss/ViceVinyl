@@ -105,7 +105,7 @@ def save_project(scene, path):
         q = np.repeat(masks.area(m)[..., None], 4, 2).astype(np.uint8) * 255
         q[..., 3] = 255
         core.write_png(os.path.join(root, n), [q], masks.SIZE, masks.SIZE)
-        cuts.append(dict(name=m.name, number=m.uid, image=folder + '/' + n, on=m.on, invert=m.invert))
+        cuts.append(dict(name=m.name, number=m.uid, image=folder + '/' + n, on=m.on, invert=m.invert, own=m.own))
     for d in scene.livery.decals:
         if not d.image:
             continue
@@ -119,7 +119,7 @@ def save_project(scene, path):
             q = nodes.pixels(d.image)
             core.write_png(os.path.join(root, k + '.png'), [q], q.shape[1], q.shape[0])
             names[d.image.name] = folder + '/' + k + '.png'
-        out.append(dict(name=d.name, image=names[d.image.name], original=d.image.get('lv_path'), library=d.image.get('lv_texture'), texture=d.image.get('lv_hash'), visible=d.visible, opacity=round(d.opacity, 4), lock=d.lock, ignores_masks=[int(x) for x in d.free.split(',') if x], **values(d)))
+        out.append(dict(name=d.name, image=names[d.image.name], original=d.image.get('lv_path'), library=d.image.get('lv_texture'), texture=d.image.get('lv_hash'), visible=d.visible, opacity=round(d.opacity, 4), lock=d.lock, area=d.area, ignores_masks=[int(x) for x in d.free.split(',') if x], **values(d)))
     lib = library.get()
     s = dict(format='vicevinyl-project', version=1, vehicle=(lib or {}).get('vehicle') or bpy.path.display_name_from_filepath(bpy.data.filepath), note='Decals are listed top layer first.', base_livery=getattr(scene, 'pv_livery', None), paint=getattr(scene, 'pv_paint', None), paint_colour=list(getattr(scene, 'pv_paint_color', ())), masks=cuts, decals=out)
     with open(path, 'w', encoding='utf-8') as f:
@@ -166,7 +166,7 @@ def _fill(scene, path, rows, cuts=None):
             L.mask_index = 0
             for r, b in zip(cuts, bits):
                 m = L.masks.add()
-                m.name, m.uid, m.on, m.invert, m.bits = r['name'], r['number'], r['on'], r['invert'], b
+                m.name, m.uid, m.on, m.invert, m.own, m.bits = r['name'], r['number'], r['on'], r['invert'], r.get('own', False), b
         L.decals.clear()
         L.index = 0
         for r, im in zip(rows, ims):
@@ -175,7 +175,8 @@ def _fill(scene, path, rows, cuts=None):
             d = L.add(len(L.decals))
             apply_values(d, r)
             d.name, d.image, d.visible, d.opacity, d.lock = r['name'], im, r.get('visible', True), r.get('opacity', 1), r.get('lock', True)
-            d.free = ','.join(str(int(x)) for x in r.get('ignores_masks', ()))
+            d.free, d.area = ','.join(str(int(x)) for x in r.get('ignores_masks', ())), int(r.get('area', 0)) if cuts is not None else 0
+        L.drop_areas()
         L.index = 0
     L.on = True
     data.redraw(scene)

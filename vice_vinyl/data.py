@@ -106,6 +106,7 @@ class LV_Mask(bpy.types.PropertyGroup):
     on: BoolProperty(name='Use', default=True, update=_masks)
     invert: BoolProperty(name='Swap', description='Decals show only inside the mask, not outside it', update=_masks)
     bits: StringProperty(update=_masks)
+    own: BoolProperty(description='The area of single decals (their "area"), not a mask for all of them')
 
 
 class LV_Decal(bpy.types.PropertyGroup):
@@ -133,6 +134,7 @@ class LV_Decal(bpy.types.PropertyGroup):
     retro_g: F(name='Green', min=0, max=1, description='How reflective the green areas (or green in the image) are')
     retro_b: F(name='Blue', min=0, max=1, description='How reflective the blue areas (or blue in the image) are')
     free: StringProperty(description='Numbers of the masks this decal ignores', update=_numbers)
+    area: IntProperty(description='Number of the mask that is this decal\'s own area, 0 = none', update=_numbers)
     record: StringProperty(description='The game record this came from, as JSON')
 
     def panel_list(self):
@@ -143,9 +145,13 @@ class LV_Decal(bpy.types.PropertyGroup):
         self.panels = ','.join(str(i) for i in dict.fromkeys(ids))
 
     def uses(self, uid):
+        if any(m.uid == uid and m.own for m in self.id_data.livery.masks):
+            return self.area == uid
         return str(uid) not in self.free.split(',')
 
     def use_mask(self, uid, on):
+        if any(m.uid == uid and m.own for m in self.id_data.livery.masks):
+            return
         if on != self.uses(uid):
             self.free = ','.join([x for x in self.free.split(',') if x and x != str(uid)] + ([] if on else [str(uid)]))
 
@@ -162,7 +168,7 @@ class LV_Decal(bpy.types.PropertyGroup):
         _numbers(self, None)
 
 
-COPY = ('name', 'image', 'visible', 'lock', 'sx', 'sy', 'tx', 'ty', 'rot', 'opacity', 'panels', 'all_body', 'uvset', 'tint', 'col_r', 'col_g', 'col_b', 'retro_r', 'retro_g', 'retro_b', 'free', 'record')
+COPY = ('name', 'image', 'visible', 'lock', 'sx', 'sy', 'tx', 'ty', 'rot', 'opacity', 'panels', 'all_body', 'uvset', 'tint', 'col_r', 'col_g', 'col_b', 'retro_r', 'retro_g', 'retro_b', 'free', 'area', 'record')
 
 
 def copy(a, b):
@@ -211,6 +217,19 @@ class LV_Livery(bpy.types.PropertyGroup):
 
     def active_mask(self):
         return self.masks[self.mask_index] if 0 <= self.mask_index < len(self.masks) else None
+
+    def area_of(self, d):
+        """The mask that holds a decal's own area, or None."""
+        return next((m for m in self.masks if m.own and m.uid == d.area), None) if d and d.area else None
+
+    def drop_areas(self):
+        """Remove areas no decal uses any more."""
+        used, now = {d.area for d in self.decals}, self.active_mask()
+        now = now.uid if now else None
+        for i in reversed(range(len(self.masks))):
+            if self.masks[i].own and self.masks[i].uid not in used:
+                self.masks.remove(i)
+        self.mask_index = next((i for i, m in enumerate(self.masks) if m.uid == now), max(0, len(self.masks) - 1))
 
     def add(self, at=None):
         """New entry above the selected one (or at list position `at`)."""
