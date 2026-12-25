@@ -1,5 +1,13 @@
 ![ViceVinyl](images/header.webp)
 
+<p align="center">
+  <a href="https://github.com/ttolerantss/ViceVinyl/tree/main/dist"><img src="https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fttolerantss%2FViceVinyl%2Fmain%2Fvice_vinyl%2Fblender_manifest.toml&amp;query=%24.version&amp;prefix=v&amp;style=flat-square&amp;label=version&amp;color=e8112d&amp;labelColor=050505" alt="Version"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/Blender-5.1%2B-8a1a7a?style=flat-square&amp;labelColor=050505" alt="Blender 5.1 or newer"></a>
+  <a href="#limits"><img src="https://img.shields.io/badge/GTA%20VI-1.0.2.1-1a2cff?style=flat-square&amp;labelColor=050505" alt="GTA VI 1.0.2.1"></a>
+  <a href="#limits"><img src="https://img.shields.io/badge/status-early%20version-1e9bf0?style=flat-square&amp;labelColor=050505" alt="Status: early version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-5cf0d0?style=flat-square&amp;labelColor=050505" alt="GPL-3.0-or-later license"></a>
+</p>
+
 # ViceVinyl
 
 A Blender add-on for making GTA VI vehicle liveries. Place decals by dragging a box on the car, keep them off trim and pillars with masks, or use one image as a full wrap, then export everything with the positions written as the game's own values.
